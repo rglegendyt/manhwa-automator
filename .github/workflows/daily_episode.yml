@@ -1,0 +1,289 @@
+name: Daily Manhwa Episode (Gemini -> Kaggle T4 x2 -> HI + EN -> YouTube)
+
+on:
+  schedule:
+    # Runs daily at 04:00 UTC (9:30 AM IST) — staggered from KahaaniX evening slot
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      episode_id:
+        description: 'Episode ID (leave blank for auto date)'
+        required: false
+        default: ''
+      idea:
+        description: 'Custom idea (leave blank to auto-continue current series or start a brand-new one)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: manhwa-kaggle
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Notify Discord (Started)
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python scripts/notify.py --title "Manhwa Automator Run #${{ github.run_number }} Started" --status "started" --message "Trigger: ${{ github.event_name }}"
+
+      - name: Install FFmpeg, fonts and espeak-ng
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v espeak-ng >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng libstdc++6
+          else
+            echo "FFmpeg & espeak-ng already installed: $(ffmpeg -version | head -n 1)"
+          fi
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-v1
+
+      - name: Cache Kokoro-82M Hugging Face weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-kokoro-v1
+
+      - name: Install Python dependencies (Kokoro-82M EN + neural TTS)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.9"
+          pip install google-genai kaggle "kokoro>=0.9.4" soundfile pillow numpy google-api-python-client google-auth google-auth-oauthlib playwright
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            python -m playwright install chromium && python -m playwright install-deps chromium || true
+          else
+            python -m playwright install-deps chromium || true
+          fi
+
+      - name: Configure secrets
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          YT_TOKEN_HI: ${{ secrets.YT_TOKEN_HI }}
+          YT_TOKEN_EN: ${{ secrets.YT_TOKEN_EN }}
+        run: |
+          mkdir -p ~/.kaggle secrets
+          printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+          chmod 600 ~/.kaggle/kaggle.json
+          printf '%s' "$YT_TOKEN_HI" > secrets/yt_token_hi.json
+          printf '%s' "$YT_TOKEN_EN" > secrets/yt_token_en.json
+
+      - name: Evaluate active YouTube A/B tests (swap A->B or keep winner & delete loser)
+        run: |
+          python scripts/ab_tester.py evaluate --state ab_tests.json --token-hi secrets/yt_token_hi.json --token-en secrets/yt_token_en.json || true
+
+      - name: Generate HI + EN script (series continuation + Devanagari TTS text + A/B hooks + moods + speakers)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
+          INPUT_EP: ${{ github.event.inputs.episode_id }}
+          INPUT_IDEA: ${{ github.event.inputs.idea }}
+        run: |
+          EP="$INPUT_EP"
+          if [ -z "$EP" ]; then
+            EP="ep_$(date -u +%Y%m%d)"
+          fi
+          IDEA="$INPUT_IDEA"
+          if [ -z "$IDEA" ]; then
+            IDEA="auto"
+          fi
+          echo "EP=$EP" >> "$GITHUB_ENV"
+          python scripts/01_generate_script.py --episode "$EP" --idea "$IDEA"
+
+      - name: Generate images & Indic Parler-TTS Hindi audio on Kaggle T4 x2
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          python scripts/run_kaggle_batch.py --episode "$EP"
+          mkdir -p "episodes/${EP}_en/images"
+          cp --update=none "episodes/${EP}/images/"shot_*.png "episodes/${EP}_en/images/" || true
+          cp --update=none "episodes/${EP}/images/thumbnail_bg.png" "episodes/${EP}_en/images/" 2>/dev/null || true
+
+      - name: Render Hindi 1080p MP4 (Indic Parler-TTS voiceover from Kaggle)
+        run: python scripts/run_episode.py --episode "$EP"
+
+      - name: Render English 1080p MP4 (Kokoro-82M voiceover)
+        run: python scripts/run_episode.py --episode "${EP}_en"
+
+      - name: Generate custom Pillow thumbnails (HI + EN)
+        run: |
+          python scripts/make_thumbnail.py --episode "$EP" --lang hi --out "episodes/${EP}/output/thumb_hi.jpg"
+          python scripts/make_thumbnail.py --episode "${EP}_en" --lang en --out "episodes/${EP}_en/output/thumb_en.jpg"
+
+      - name: Generate 2 distinct vertical Shorts per language (Hook + Twist, HI + EN)
+        run: |
+          python scripts/make_short.py --episode "$EP" --lang hi --mode hook --out "episodes/${EP}/output/short_${EP}.mp4"
+          python scripts/make_short.py --episode "$EP" --lang hi --mode twist --out "episodes/${EP}/output/short_${EP}_twist.mp4"
+          python scripts/make_short.py --episode "${EP}_en" --lang en --mode hook --out "episodes/${EP}_en/output/short_${EP}_en.mp4"
+          python scripts/make_short.py --episode "${EP}_en" --lang en --mode twist --out "episodes/${EP}_en/output/short_${EP}_en_twist.mp4"
+
+      - name: Public upload to Hindi & English YouTube channels (Main + Shorts + Chapters + Playlists)
+        run: |
+          HI_TITLE=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(d.get('episode_title','Manhwa Hindi'))")
+          EN_TITLE=$(python -c "import json; d=json.load(open('episodes/${EP}_en/episode.json')); print(d.get('episode_title','Manhwa'))")
+          HI_DESC=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(d.get('description_hi','Subscribe for the next story!'))")
+          EN_DESC=$(python -c "import json; d=json.load(open('episodes/${EP}_en/episode.json')); print(d.get('description_en','Subscribe for the next story!'))")
+          TAGS=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(','.join(d.get('tags',['manhwa','system manhwa'])))")
+          SERIES=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); s=(d.get('series_title') or '').strip(); print(s if s else 'Manhwa Recaps')")
+          PL_HI="${SERIES} | Hindi"
+          PL_EN="${SERIES} | English"
+          THUMB_HI="episodes/${EP}/output/thumb_hi.jpg"
+          THUMB_EN="episodes/${EP}_en/output/thumb_en.jpg"
+
+          HI_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_hi.json --video "episodes/${EP}/output/final_${EP}.mp4" --thumbnail "$THUMB_HI" --title "$HI_TITLE" --description "$HI_DESC" --tags "$TAGS" --privacy public --lang hi --episode-json "episodes/${EP}/episode.json" --playlist "$PL_HI" --captions "episodes/${EP}/audio/captions.srt")
+          echo "$HI_OUT"
+          HI_URL=$(echo "$HI_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          EN_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_en.json --video "episodes/${EP}_en/output/final_${EP}_en.mp4" --thumbnail "$THUMB_EN" --title "$EN_TITLE" --description "$EN_DESC" --tags "$TAGS" --privacy public --lang en --episode-json "episodes/${EP}_en/episode.json" --playlist "$PL_EN" --captions "episodes/${EP}_en/audio/captions.srt" --publish-at-utc "12:00")
+          echo "$EN_OUT"
+          EN_URL=$(echo "$EN_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          HI_SHORT_TITLE="$(python -c "import sys; print(sys.argv[1][:85])" "$HI_TITLE") #shorts"
+          EN_SHORT_TITLE="$(python -c "import sys; print(sys.argv[1][:85])" "$EN_TITLE") #shorts"
+          HI_SHORT_DESC=$(printf 'Full episode dekhein: %s\n\n%s #shorts #manhwa' "$HI_URL" "$HI_DESC")
+          EN_SHORT_DESC=$(printf 'Watch the full episode: %s\n\n%s #shorts #manhwa' "$EN_URL" "$EN_DESC")
+          HI_S_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_hi.json --video "episodes/${EP}/output/short_${EP}.mp4" --title "$HI_SHORT_TITLE" --description "$HI_SHORT_DESC" --tags "${TAGS},shorts" --privacy public --lang hi)
+          echo "$HI_S_OUT"
+          HI_S_URL=$(echo "$HI_S_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          EN_S_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_en.json --video "episodes/${EP}_en/output/short_${EP}_en.mp4" --title "$EN_SHORT_TITLE" --description "$EN_SHORT_DESC" --tags "${TAGS},shorts" --privacy public --lang en)
+          echo "$EN_S_OUT"
+          EN_S_URL=$(echo "$EN_S_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          HI_TWIST_TITLE="$(python -c "import sys; print(sys.argv[1][:75])" "$HI_TITLE") | TWIST #shorts"
+          EN_TWIST_TITLE="$(python -c "import sys; print(sys.argv[1][:75])" "$EN_TITLE") | TWIST #shorts"
+          HI_T_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_hi.json --video "episodes/${EP}/output/short_${EP}_twist.mp4" --title "$HI_TWIST_TITLE" --description "$HI_SHORT_DESC" --tags "${TAGS},shorts" --privacy public --lang hi --publish-at-utc "14:00")
+          echo "$HI_T_OUT"
+          HI_T_URL=$(echo "$HI_T_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          EN_T_OUT=$(python scripts/06_upload_youtube.py --token secrets/yt_token_en.json --video "episodes/${EP}_en/output/short_${EP}_en_twist.mp4" --title "$EN_TWIST_TITLE" --description "$EN_SHORT_DESC" --tags "${TAGS},shorts" --privacy public --lang en --publish-at-utc "18:00")
+          echo "$EN_T_OUT"
+          EN_T_URL=$(echo "$EN_T_OUT" | grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' | tail -n 1 || true)
+
+          mkdir -p ab_thumbs
+          HI_VID=$(echo "$HI_URL" | sed 's|.*/||')
+          EN_VID=$(echo "$EN_URL" | sed 's|.*/||')
+
+          PART_NUM=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(int(d.get('part_number', 1)))")
+          if [ -n "$HI_VID" ]; then
+            python scripts/series_linker.py --state series_state.json --lang hi --token secrets/yt_token_hi.json --video-id "$HI_VID" --part "$PART_NUM" --title "$HI_TITLE" || true
+          fi
+          if [ -n "$EN_VID" ]; then
+            python scripts/series_linker.py --state series_state.json --lang en --token secrets/yt_token_en.json --video-id "$EN_VID" --part "$PART_NUM" --title "$EN_TITLE" || true
+          fi
+          if [ -n "$HI_VID" ]; then
+            HI_TITLE_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); ts=d.get('hi_titles',[]); print(ts[1]['text'] if len(ts)>1 else '')" 2>/dev/null || true)
+            HI_HOOK_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); hs=d.get('hi_hooks',[]); print(hs[1]['text'] if len(hs)>1 else '')" 2>/dev/null || true)
+            cp "$THUMB_HI" "ab_thumbs/${HI_VID}_a.jpg"
+            python scripts/make_thumbnail.py --episode "$EP" --lang hi --out "ab_thumbs/${HI_VID}_b.jpg" --hook "$HI_HOOK_B" || true
+            python scripts/ab_tester.py register --state ab_tests.json --video-id "$HI_VID" --lang hi --title-a "$HI_TITLE" --title-b "$HI_TITLE_B" --thumb-a "ab_thumbs/${HI_VID}_a.jpg" --thumb-b "ab_thumbs/${HI_VID}_b.jpg" || true
+          fi
+          if [ -n "$EN_VID" ]; then
+            EN_TITLE_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); ts=d.get('en_titles',[]); print(ts[1]['text'] if len(ts)>1 else '')" 2>/dev/null || true)
+            EN_HOOK_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); hs=d.get('en_hooks',[]); print(hs[1]['text'] if len(hs)>1 else '')" 2>/dev/null || true)
+            cp "$THUMB_EN" "ab_thumbs/${EN_VID}_a.jpg"
+            python scripts/make_thumbnail.py --episode "${EP}_en" --lang en --out "ab_thumbs/${EN_VID}_b.jpg" --hook "$EN_HOOK_B" || true
+            python scripts/ab_tester.py register --state ab_tests.json --video-id "$EN_VID" --lang en --title-a "$EN_TITLE" --title-b "$EN_TITLE_B" --thumb-a "ab_thumbs/${EN_VID}_a.jpg" --thumb-b "ab_thumbs/${EN_VID}_b.jpg" || true
+          fi
+
+          cat <<EOF > upload_links.txt
+          HI Main: ${HI_URL}
+          HI Hook Short: ${HI_S_URL}
+          HI Twist Short: ${HI_T_URL}
+          EN Main: ${EN_URL}
+          EN Hook Short: ${EN_S_URL}
+          EN Twist Short: ${EN_T_URL}
+          EOF
+
+          {
+            echo "## Manhwa Automator — ${EP}"
+            echo "- **HI Main:** ${HI_URL}"
+            echo "- **HI Short:** ${HI_S_URL}"
+            echo "- **EN Main:** ${EN_URL}"
+            echo "- **EN Short:** ${EN_S_URL}"
+            echo ""
+            echo "### Auto-Selected A/B Variants"
+            python -c "import json, pathlib; p=pathlib.Path('episodes/${EP}/ab_variants.json'); print(json.dumps(json.loads(p.read_text()), indent=2, ensure_ascii=False) if p.exists() else 'none')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive part to Drive & stitch FULL MOVIE marathon on Part 6 finale
+        if: success()
+        env:
+          GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          SERIES=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print((d.get('series_title') or 'Manhwa').strip())")
+          PART_NUM=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(int(d.get('part_number', 1)))")
+          TAGS=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(','.join(d.get('tags',['manhwa'])))")
+          python scripts/series_marathon.py archive --series "$SERIES" --part "$PART_NUM" --hi-mp4 "episodes/${EP}/output/final_${EP}.mp4" --en-mp4 "episodes/${EP}_en/output/final_${EP}_en.mp4" || true
+          if [ "$PART_NUM" -ge 6 ]; then
+            echo "Freeing _tmp/ render cache before Part 6 marathon stitch..."
+            rm -rf episodes/*/output/_tmp
+            HI_T="episodes/${EP}/images/thumbnail_bg.png"; [ -f "$HI_T" ] || HI_T="episodes/${EP}/images/shot_01.png"
+            EN_T="episodes/${EP}_en/images/thumbnail_bg.png"; [ -f "$EN_T" ] || EN_T="episodes/${EP}_en/images/shot_01.png"
+            python scripts/series_marathon.py stitch --series "$SERIES" --hi-thumb-src "$HI_T" --en-thumb-src "$EN_T" --tags "$TAGS" || true
+          fi
+
+      - name: Save A/B test state (always, prevents lost swaps on mid-run failure)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for p in ab_tests.json ab_thumbs; do
+            [ -e "$p" ] && git add -A "$p"
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "Update A/B test state for ${EP:-run} [skip ci]"
+            git pull --rebase origin main || true
+            git push || true
+          fi
+
+      - name: Save series_state.json & past_titles.json for next sequel episode
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for p in series_state.json past_titles.json; do
+            [ -e "$p" ] && git add -A "$p"
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "Update series_state & past_titles for ${EP} [skip ci]"
+            git pull --rebase origin main || true
+            git push
+          fi
+
+      - name: Backup rendered videos to Google Drive on failure
+        if: failure()
+        env:
+          GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+        run: python scripts/backup_drive.py --label "manhwa-run-${{ github.run_number }}" || true
+
+      - name: Notify Telegram / Discord
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python scripts/notify.py --title "Manhwa Automator (${EP:-episode})" --status "${{ job.status }}" --links-file upload_links.txt
