@@ -1,4 +1,4 @@
-"""Generate a high-CTR Korean manhwa episode.json (HI + EN) via Gemini with viral tropes, name-free titles, Devanagari TTS text, view-gated sequels, A/B hooks, speakers & moods."""
+"""Generate a high-CTR Korean manhwa episode.json (HI + EN) via Gemini using a 4-act chunked outline, Devanagari TTS text, pause_after pacing, name-free titles & locked characters."""
 import argparse
 import json
 import os
@@ -45,6 +45,8 @@ SETTINGS = [
 
 MAX_PARTS_PER_SERIES = 6
 MIN_VIEWS_TO_CONTINUE = 500
+SCENES_PER_ACT = 15
+NUM_ACTS = 4
 
 
 def load_env(env_path: Path) -> None:
@@ -126,7 +128,6 @@ def load_series_state(state_path: Path) -> dict | None:
         state = json.loads(state_path.read_text(encoding="utf-8"))
         if not (state.get("active") and int(state.get("last_part", 0)) < MAX_PARTS_PER_SERIES):
             return None
-        # Only continue a series into Part 2+ if it already proved traction (>= MIN_VIEWS_TO_CONTINUE)
         best_views = _check_part1_views(state)
         if best_views is not None and best_views < MIN_VIEWS_TO_CONTINUE:
             print(
@@ -142,7 +143,6 @@ def load_series_state(state_path: Path) -> dict | None:
 
 
 def _filter_name_free_variants(variants: list[str], char_descs: dict) -> list[str]:
-    """Drop title/hook variants containing invented character names when clean role-based alternatives exist."""
     banned = set()
     for desc in (char_descs or {}).values():
         m = re.match(r"\s*([A-Z][a-z]{2,})", str(desc))
@@ -183,7 +183,7 @@ def build_auto_idea(prev_state: dict | None) -> tuple[str, str, int, dict | None
     return series, idea, 1, None
 
 
-def build_prompt(episode_id: str, part_num: int, idea: str, series_title: str, locked_chars: dict | None) -> str:
+def build_blueprint_prompt(episode_id: str, part_num: int, idea: str, series_title: str, locked_chars: dict | None) -> str:
     char_block = ""
     if locked_chars:
         char_block = (
@@ -196,50 +196,128 @@ def build_prompt(episode_id: str, part_num: int, idea: str, series_title: str, l
         if part_num == 1
         else f"Put 'Ep {part_num}' lightly at the end only (never before the hook)."
     )
-    return f"""
-You are a viral Hindi & English YouTube manhwa/webtoon story writer (like Bloxy animation: 500 Crore Tha Phir Bhi Bhookha Tha, He Let a Billionaire Control Him... But It Was All His Plan!).
-Write a complete, high-retention story ({episode_id}, Part {part_num}) based on this concept:
+    finale_note = (
+        "GRAND FINALE: Resolve ALL major plot threads in Act 4 with total victory and emotional closure (NO unresolved cliffhanger)."
+        if part_num >= MAX_PARTS_PER_SERIES
+        else f"Act 4 MUST deliver a huge Episode {part_num} payoff AND end on a shocking cliffhanger teasing Part {part_num + 1}."
+    )
+    return f"""You are a viral Hindi & English YouTube manhwa/webtoon story architect (like Bloxy animation).
+Design the story blueprint and 4-act outline for {episode_id} (Part {part_num}) based on:
 "{idea}"
 {char_block}
 
 STRICT TITLE & STORY RULES (CRITICAL FOR VIEWS):
-1. ZERO invented character names in ANY title or thumbnail hook! Never write names like Zian, Voss, Naya, Aarav, Kaelen in titles. Use universal roles instead: "He", "Poor Boy", "Billionaire", "Boss", "Ex-Wife", "Intern", "Husband", "Family".
-2. EVERY title MUST include a concrete big number or stark contrast (e.g. "₹500 Crore", "₹100 vs ₹50,000 Cr", "$10 Billion", "51%", "-50°C") + a betrayal/humiliation -> power twist curiosity gap!
+1. ZERO invented character names in ANY title or thumbnail hook! Use universal roles: "He", "Poor Boy", "Billionaire", "Boss", "Ex-Wife", "Intern", "Husband", "Family".
+2. EVERY title MUST include a concrete big number or stark contrast (e.g. "₹500 Crore", "₹100 vs ₹50,000 Cr", "$10 Billion", "51%", "-50°C") + betrayal/humiliation -> power twist curiosity gap!
 3. {part_tag_rule}
-4. STRICT NO generic sci-fi / doomsday tropes: NO orbital strikes, NO killer satellites, NO "eradicate humanity", NO AI apocalypse, NO alien viruses, NO "The Architect". Keep drama grounded in visceral **wealth flex, betrayal -> regret, undercover billionaire buyouts, cashback systems, or survival food/bunker hoarding**.
-5. Thumbnail hooks MUST be 2-4 punchy uppercase words containing a number or shock contrast (e.g., "₹500 CR SYSTEM!", "BOUGHT 51%!", "BROKE -> ₹1000 CR", "-50°C BUNKER!").
+4. NO generic sci-fi/doomsday tropes (NO orbital strikes, killer satellites, "eradicate humanity", AI apocalypse, alien viruses, "The Architect"). Keep drama grounded in visceral wealth flex, betrayal -> regret, undercover buyouts, cashback systems, or survival hoarding.
+5. Thumbnail hooks MUST be 2-4 uppercase words with a number or shock contrast (e.g. "₹500 CR SYSTEM!", "BOUGHT 51%!", "-50°C BUNKER!").
+6. {finale_note}
 
-Return STRICT valid JSON only (no markdown fences) with this exact structure:
+Return STRICT valid JSON only (no markdown fences):
 {{
   "episode_id": "{episode_id}",
   "series_title": "{series_title}",
   "part_number": {part_num},
   "episode_title_hi": "Dramatic Hinglish number+role curiosity title <= 95 chars | Manhwa Hindi",
   "episode_title_en": "Dramatic English number+role curiosity title <= 95 chars | Manhwa",
-  "title_variants_hi": ["Variant 1 <= 90 chars (no char names, has big number)", "Variant 2 <= 90 chars", "Variant 3 <= 90 chars"],
-  "title_variants_en": ["Variant 1 <= 90 chars (no char names, has big number)", "Variant 2 <= 90 chars", "Variant 3 <= 90 chars"],
+  "title_variants_hi": ["Variant 1 <= 90 chars", "Variant 2 <= 90 chars", "Variant 3 <= 90 chars"],
+  "title_variants_en": ["Variant 1 <= 90 chars", "Variant 2 <= 90 chars", "Variant 3 <= 90 chars"],
   "thumbnail_hooks_hi": ["₹500 CR SYSTEM!", "2-4 WORD SHOCK HOOK"],
   "thumbnail_hooks_en": ["BOUGHT 51%!", "2-4 WORD SHOCK HOOK"],
-  "thumbnail_prompt": "16:9 YouTube thumbnail artwork: intense close-up portrait of protagonist positioned on the LEFT third with a cold confident smirk looking sharply at camera, dramatic moody atmospheric background (rain, lightning, luxury skyline, glowing vault or frozen city matching the story) across the RIGHT two-thirds with clean open dark space in the bottom-right corner for a title box, sharp rim lighting, Korean manhwa webtoon cel-shaded style, zero text, no speech bubbles, no watermark",
-  "cliffhanger_summary": "1-2 sentence summary of this episode's ending cliffhanger for the next sequel",
+  "thumbnail_prompt": "16:9 YouTube thumbnail artwork: intense close-up portrait of protagonist on LEFT third with cold confident smirk looking sharply at camera, dramatic moody atmospheric background across RIGHT two-thirds with dark open bottom-right corner for a title box, sharp rim lighting, Korean manhwa webtoon cel-shaded style, zero text, no speech bubbles, no watermark",
+  "cliffhanger_summary": "1-2 sentence summary of the ending cliffhanger for the next sequel",
   "description_hi": "Short gripping Hinglish description with hashtags",
   "description_en": "Short gripping English description with hashtags",
   "tags": ["manhwa hindi", "system manhwa", "ai manhwa", "webtoon hindi", "manhwa recap", "billionaire revenge"],
-  "fps": 30,
-  "width": 1920,
-  "height": 1080,
-  "voice_engine": "indic-parler-tts",
-  "bgm_volume": 0.09,
-  "sfx_volume": 0.65,
-  "style_anchor": "Korean manhwa webtoon illustration style, sharp clean ink lineart, dramatic cinematic cel shading, rich atmospheric lighting, ultra-detailed background, high detail, 16:9 widescreen composition, no text, no speech bubbles, no watermark",
   "characters": {{
-    "mc": "Detailed locked visual appearance of the protagonist (age, hair, eyes, outfit, build)",
-    "villain": "Detailed locked visual appearance of the main antagonist",
-    "ally": "Detailed locked visual appearance of the supporting ally"
+    "mc": "Detailed locked visual appearance of protagonist (age, hair, eyes, outfit, build)",
+    "villain": "Detailed locked visual appearance of main antagonist",
+    "ally": "Detailed locked visual appearance of supporting ally"
   }},
+  "act_outline": [
+    {{
+      "act": 1,
+      "title": "Hook & Humiliation",
+      "beats": ["Beat 1...", "Beat 2...", "Beat 3...", "Beat 4...", "Beat 5..."]
+    }},
+    {{
+      "act": 2,
+      "title": "System Awakening & First Flex",
+      "beats": ["Beat 1...", "Beat 2...", "Beat 3...", "Beat 4...", "Beat 5..."]
+    }},
+    {{
+      "act": 3,
+      "title": "Villain Counter-Trap & Escalation",
+      "beats": ["Beat 1...", "Beat 2...", "Beat 3...", "Beat 4...", "Beat 5..."]
+    }},
+    {{
+      "act": 4,
+      "title": "Climax Payoff & Cliffhanger",
+      "beats": ["Beat 1...", "Beat 2...", "Beat 3...", "Beat 4...", "Beat 5..."]
+    }}
+  ]
+}}""".strip()
+
+
+def build_act_prompt(
+    act_num: int,
+    total_acts: int,
+    start_id: int,
+    count: int,
+    blueprint: dict,
+    act_info: dict,
+    prev_tail: list[dict],
+    part_num: int,
+) -> str:
+    prev_ctx = ""
+    if prev_tail:
+        slim = [
+            {
+                "id": s.get("id"),
+                "speaker": s.get("speaker"),
+                "narration": s.get("narration"),
+                "narration_en": s.get("narration_en"),
+            }
+            for s in prev_tail
+        ]
+        prev_ctx = "\nCONTINUE SEAMLESSLY RIGHT AFTER THESE PREVIOUS SCENES:\n" + json.dumps(slim, ensure_ascii=False) + "\n"
+
+    end_rule = (
+        "End Act 4 cleanly with total victory and emotional closure (no unresolved cliffhanger)."
+        if act_num == total_acts and part_num >= MAX_PARTS_PER_SERIES
+        else (
+            f"End Act {act_num} on a jaw-dropping cliffhanger teasing Part {part_num + 1}: {blueprint.get('cliffhanger_summary', '')}"
+            if act_num == total_acts
+            else f"End Act {act_num} on a sharp mini-cliffhanger pulling directly into Act {act_num + 1}."
+        )
+    )
+    return f"""You are writing ACT {act_num} of {total_acts} for a viral Korean manhwa YouTube episode (scenes {start_id} to {start_id + count - 1}).
+Series: {blueprint.get('series_title')} (Part {part_num})
+Act {act_num} Goal: {act_info.get('title', f'Act {act_num}')}
+Beats to dramatize in rich vivid detail:
+{json.dumps(act_info.get('beats', []), indent=2, ensure_ascii=False)}
+Characters (use EXACT keys in each scene's "characters" list):
+{json.dumps(blueprint.get('characters', {}), indent=2, ensure_ascii=False)}
+{prev_ctx}
+QUALITY & PACING RULES:
+- Write EXACTLY {count} vivid, high-tension scenes (IDs {start_id} through {start_id + count - 1}). Do NOT rush or summarize!
+- Every scene MUST have 42-50 words in "narration" (punchy conversational Roman Hinglish) AND 40-48 words in "narration_en" (matching dramatic English).
+- Vary camera angles (extreme close-up eyes, low-angle power shot, wide luxury hall, reaction shot, prop detail). Make 2 scenes per act "hero_i2v" with cinematic "video_prompt".
+- Allowed speaker values: narrator, male_lead, female, villain, ally.
+- Allowed mood values: tension, action, reveal, emotional.
+- Allowed motion values: zoom_in, zoom_out, zoom_in_fast, pan_left, pan_right, shake_zoom.
+- Allowed sfx values: thunder, bass_drop, whoosh, system_chime, or null.
+- Include 2-4 crisp "system_ui" short alerts per act (max 3 short lines separated by \\n; null on other scenes).
+- Include 1-2 short "chapter" labels (2-4 words) per act on major turning points (null on other scenes).
+- Include "pause_after" in seconds for dramatic rhythm (0.15 rapid action, 0.22-0.30 normal beat, 0.50-0.65 silence after major twist/reveal/cliffhanger). Do NOT invent timestamps.
+- {end_rule}
+
+Return STRICT JSON ONLY (no markdown fences):
+{{
   "scenes": [
     {{
-      "id": 1,
+      "id": {start_id},
       "type": "hero_i2v",
       "speaker": "narrator",
       "mood": "tension",
@@ -248,28 +326,15 @@ Return STRICT valid JSON only (no markdown fences) with this exact structure:
       "sfx": "thunder",
       "overlay": null,
       "system_ui": "SYSTEM ACTIVATED",
+      "pause_after": 0.35,
       "characters": ["mc"],
-      "narration": "Rich conversational Hinglish narration beat in Roman script for readable captions (~42-50 words, 2 punchy dramatic sentences).",
-      "narration_en": "Matching dramatic English narration beat (~40-48 words, 2 punchy dramatic sentences).",
+      "narration": "Rich conversational Hinglish narration beat in Roman script (~42-50 words).",
+      "narration_en": "Matching dramatic English narration beat (~40-48 words).",
       "image_prompt": "Rich detailed camera angle + setting + props + lighting + character action, no text",
       "video_prompt": "Short cinematic motion prompt for hero_i2v shots or empty string"
     }}
   ]
-}}
-
-Rules:
-- Generate EXACTLY 60 to 65 scenes (minimum 15-17 min episode).
-- Write 42-50 words for every scene's narration (Roman Hinglish) and 40-48 words for narration_en (English) using vivid, fast-paced storytelling (no filler).
-- Mix wide establishing shots, prop close-ups, reaction shots, and 6-8 hero_i2v shots.
-- Allowed speaker values: narrator, male_lead, female, villain, ally.
-- Allowed mood values: tension, action, reveal, emotional.
-- Include short "chapter" titles (2-4 words) on 5-7 major story turning points (null on other scenes).
-- Allowed motion values: zoom_in, zoom_out, zoom_in_fast, pan_left, pan_right, shake_zoom.
-- Allowed sfx values: thunder, bass_drop, whoosh, system_chime, or null.
-- Include 10-14 crisp system_ui short alerts (max 3 short lines separated by \\n).
-- Use the exact character keys defined in "characters" inside each scene's "characters" list.
-- {"GRAND FINALE: Resolve ALL major plot threads, defeat the main villain completely, and deliver a deeply satisfying conclusion (NO unresolved cliffhanger)." if part_num >= MAX_PARTS_PER_SERIES else f"End on a shocking cliffhanger teasing Part {part_num + 1}."}
-""".strip()
+}}""".strip()
 
 
 def _clean_and_parse_json(raw: str) -> dict:
@@ -280,12 +345,11 @@ def _clean_and_parse_json(raw: str) -> dict:
     try:
         return json.loads(txt, strict=False)
     except json.JSONDecodeError:
-        # Remove common LLM JSON glitches (trailing commas before } or ])
         repaired = re.sub(r",\s*([}\]])", r"\1", txt)
         return json.loads(repaired, strict=False)
 
 
-def call_gemini(prompt: str, keys: list[str]) -> dict:
+def call_gemini(prompt: str, keys: list[str], max_output_tokens: int = 16384) -> dict:
     models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
     last_err = ""
     for model in models:
@@ -299,8 +363,8 @@ def call_gemini(prompt: str, keys: list[str]) -> dict:
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
-                            temperature=0.88 if attempt == 1 else 0.72,
-                            max_output_tokens=32768,
+                            temperature=0.86 if attempt == 1 else 0.70,
+                            max_output_tokens=max_output_tokens,
                         ),
                     )
                     try:
@@ -316,7 +380,7 @@ def call_gemini(prompt: str, keys: list[str]) -> dict:
                     last_err = f"{model} key#{k_idx} try#{attempt}: {e}"
                     print(f"  [GEN] Failed: {last_err}", flush=True)
                     if attempt < 2:
-                        wait_s = 6 if "503" in str(e) or "429" in str(e) or "UNAVAILABLE" in str(e) else 3
+                        wait_s = 6 if any(c in str(e) for c in ("503", "429", "UNAVAILABLE")) else 3
                         time.sleep(wait_s)
     raise RuntimeError(f"All Gemini keys/models failed. Last error: {last_err}")
 
@@ -346,7 +410,7 @@ def ensure_devanagari_hi(data: dict, keys: list[str]) -> None:
             chunk = missing[i : i + 15]
             prompt = f"""Convert each Roman Hinglish narration line into pure spoken Devanagari Hindi for a neural TTS model (Indic Parler-TTS).
 Rules:
-- Preserve exact meaning, pacing, punctuation (। ? ! ,), and dramatic flow.
+- Preserve exact meaning, pacing, sentence count, punctuation (। ? ! ,), and dramatic flow.
 - Write English loanwords phonetically in Devanagari (e.g., system -> सिस्टम, crore -> करोड़, boss -> बॉस, intern -> इंटर्न, company -> कंपनी, smartphone -> स्मार्टफोन, billion -> बिलियन).
 - Spell ALL numbers and symbols as spoken Hindi words (e.g., ₹500 crore -> पांच सौ करोड़ रुपये, 51% -> इक्यावन प्रतिशत, -50°C -> माइनस पचास डिग्री सेल्सियस).
 - ZERO Latin letters (A-Z), ZERO digits (0-9), ZERO symbols like ₹, $, %.
@@ -355,7 +419,7 @@ Return STRICT JSON ONLY: {{"updates": [{{"id": 1, "narration_hi_dev": "..."}}]}}
 SCENES:
 {json.dumps(chunk, ensure_ascii=False)}"""
             try:
-                res = call_gemini(prompt, keys)
+                res = call_gemini(prompt, keys, max_output_tokens=16384)
                 by_id = {}
                 for u in (res.get("updates") or []):
                     if not isinstance(u, dict) or "id" not in u:
@@ -369,6 +433,13 @@ SCENES:
                         s["narration_hi_dev"] = by_id[sid]
             except Exception as e:
                 print(f"[TTS-TEXT] Devanagari batch warning: {e}", flush=True)
+
+
+def _normalize_pause(val) -> float:
+    try:
+        return round(max(0.12, min(0.85, float(val))), 2)
+    except Exception:
+        return 0.22
 
 
 def main() -> None:
@@ -408,45 +479,96 @@ def main() -> None:
     else:
         series_title, idea, part_num, locked_chars = "Custom Series", args.idea.strip(), 1, None
 
-    data = call_gemini(build_prompt(args.episode, part_num, idea, series_title, locked_chars), keys)
+    # 1. Blueprint call (compact JSON: metadata, characters, titles, hooks, 4-act outline)
+    print(f"[GEN] Step 1/5: Generating story blueprint & 4-act outline...", flush=True)
+    blueprint = call_gemini(
+        build_blueprint_prompt(args.episode, part_num, idea, series_title, locked_chars),
+        keys,
+        max_output_tokens=8192,
+    )
+    if locked_chars:
+        merged = dict(blueprint.get("characters") or {})
+        merged.update(locked_chars)
+        blueprint["characters"] = merged
 
-    MIN_SCENES = 60
-    MIN_WORDS = 2500
+    outline = blueprint.get("act_outline") if isinstance(blueprint.get("act_outline"), list) else []
+    while len(outline) < NUM_ACTS:
+        n = len(outline) + 1
+        outline.append({"act": n, "title": f"Act {n}", "beats": [f"Escalate the conflict and stakes for act {n}."]})
 
-    for expand_round in range(1, 3):
-        scenes = data.get("scenes") or []
-        if len(scenes) >= MIN_SCENES:
-            break
-        need = max(10, min(25, 62 - len(scenes)))
-        print(f"[GEN] Only {len(scenes)} scenes returned — requesting +{need} continuation scenes (round {expand_round}/2)...", flush=True)
-        last_nar = scenes[-1].get("narration_en", "") if scenes else idea
-        end_rule = "Resolve the story cleanly in a satisfying grand finale." if part_num >= MAX_PARTS_PER_SERIES else f"End on a shocking cliffhanger teasing Part {part_num + 1}."
-        cont_prompt = f"""Continue this Korean manhwa episode seamlessly right after the scene: "{last_nar}".
-Series: {data.get('series_title', series_title)} (Part {part_num}).
-Characters (keep exact keys): {json.dumps(data.get('characters', {}), ensure_ascii=False)}
-Generate EXACTLY {need} MORE high-tension scenes (~42-50 words in narration [Roman Hinglish] and ~40-48 words in narration_en each). {end_rule}
-Keep it grounded in wealth revenge, betrayal/regret, or survival hoarding (NO orbital strikes or sci-fi doomsday).
-Return STRICT JSON object ONLY: {{"scenes": [ ...same scene schema... ]}}"""
+    # 2. Generate 4 acts x 15 scenes each (much sharper writing + zero giant-JSON failures)
+    all_scenes: list[dict] = []
+    for act_idx in range(1, NUM_ACTS + 1):
+        act_info = outline[act_idx - 1]
+        start_id = len(all_scenes) + 1
+        print(f"[GEN] Step {act_idx + 1}/5: Generating Act {act_idx}/{NUM_ACTS} ({act_info.get('title', '')}, {SCENES_PER_ACT} scenes)...", flush=True)
+        act_scenes: list[dict] = []
+        for act_try in range(1, 3):
+            resp = call_gemini(
+                build_act_prompt(
+                    act_idx, NUM_ACTS, start_id, SCENES_PER_ACT,
+                    blueprint, act_info, all_scenes[-2:], part_num,
+                ),
+                keys,
+                max_output_tokens=16384,
+            )
+            cand = [x for x in (resp.get("scenes") or []) if isinstance(x, dict)] if isinstance(resp, dict) else []
+            if len(cand) >= 10:
+                act_scenes = cand
+                break
+            print(f"  [GEN] Act {act_idx} returned only {len(cand)} scenes (try {act_try}/2), retrying...", flush=True)
+            if cand and len(cand) > len(act_scenes):
+                act_scenes = cand
+        if not act_scenes:
+            raise RuntimeError(f"Act {act_idx} failed to generate scenes.")
+        all_scenes.extend(act_scenes)
+        print(f"  [GEN] Act {act_idx} done: +{len(act_scenes)} scenes (total={len(all_scenes)})", flush=True)
+
+    for idx, sc in enumerate(all_scenes, start=1):
+        sc["id"] = idx
+        sc["pause_after"] = _normalize_pause(sc.get("pause_after", 0.22))
+
+    data = dict(blueprint)
+    data.pop("act_outline", None)
+    data["fps"] = 30
+    data["width"] = 1920
+    data["height"] = 1080
+    data["bgm_volume"] = 0.09
+    data["sfx_volume"] = 0.65
+    data["style_anchor"] = (
+        "Korean manhwa webtoon illustration style, sharp clean ink lineart, dramatic cinematic cel shading, "
+        "rich atmospheric lighting, ultra-detailed background, high detail, 16:9 widescreen composition, no text, no speech bubbles, no watermark"
+    )
+    data["scenes"] = all_scenes
+
+    # Safety top-up if total came out under 58 scenes
+    MIN_SCENES = 58
+    MIN_WORDS = 2400
+    if len(data["scenes"]) < MIN_SCENES:
+        need = min(20, 60 - len(data["scenes"]))
+        print(f"[GEN] Only {len(data['scenes'])} scenes — requesting +{need} continuation scenes...", flush=True)
+        last_nar = data["scenes"][-1].get("narration_en", "")
+        cont_prompt = f"""Continue this Korean manhwa episode seamlessly right after: "{last_nar}".
+Characters: {json.dumps(data.get('characters', {}), ensure_ascii=False)}
+Generate EXACTLY {need} MORE high-tension scenes (~42-50 words in narration [Roman Hinglish], ~40-48 words in narration_en, plus pause_after).
+Return STRICT JSON ONLY: {{"scenes": [ ...same scene schema... ]}}"""
         try:
-            extra = call_gemini(cont_prompt, keys)
-            extra_scenes = [x for x in (extra.get("scenes") or []) if isinstance(x, dict)] if isinstance(extra, dict) else []
-            if extra_scenes:
-                scenes.extend(extra_scenes)
-                for new_id, sc in enumerate(scenes, start=1):
-                    sc["id"] = new_id
-                data["scenes"] = scenes
-                print(f"[GEN] Expanded episode to {len(scenes)} scenes.", flush=True)
+            extra = call_gemini(cont_prompt, keys, max_output_tokens=16384)
+            ex = [x for x in (extra.get("scenes") or []) if isinstance(x, dict)] if isinstance(extra, dict) else []
+            data["scenes"].extend(ex)
+            for idx, sc in enumerate(data["scenes"], start=1):
+                sc["id"] = idx
+                sc["pause_after"] = _normalize_pause(sc.get("pause_after", 0.22))
         except Exception as e:
-            print(f"[GEN] Continuation batch skipped: {e}", flush=True)
-            break
+            print(f"[GEN] Continuation top-up skipped: {e}", flush=True)
 
     def _word_counts(sc_list: list[dict]) -> tuple[int, int]:
         wh = sum(len(str(s.get("narration", "")).split()) for s in sc_list)
         we = sum(len(str(s.get("narration_en", "")).split()) for s in sc_list)
         return wh, we
 
-    for enrich_round in range(1, 4):
-        scenes = data.get("scenes") or []
+    for enrich_round in range(1, 3):
+        scenes = data["scenes"]
         wh, we = _word_counts(scenes)
         if wh >= MIN_WORDS and we >= MIN_WORDS:
             print(f"[GEN] Length target met: {len(scenes)} scenes | HI={wh} words | EN={we} words (~{max(wh, we)/165:.1f} min).", flush=True)
@@ -458,27 +580,24 @@ Return STRICT JSON object ONLY: {{"scenes": [ ...same scene schema... ]}}"""
         batch = [
             {"id": int(s["id"]), "narration": s.get("narration", ""), "narration_en": s.get("narration_en", "")}
             for s in short_cands[:15]
-            if min(len(str(s.get("narration", "")).split()), len(str(s.get("narration_en", "")).split())) < 46
+            if min(len(str(s.get("narration", "")).split()), len(str(s.get("narration_en", "")).split())) < 44
         ]
         if not batch:
-            print(f"[GEN] Word check stop: HI={wh}, EN={we} (all scenes already >= 46 words).", flush=True)
             break
-        print(f"[GEN] Word count HI={wh} / EN={we} (< {MIN_WORDS}) — enriching {len(batch)} short scenes (round {enrich_round}/3)...", flush=True)
+        print(f"[GEN] Word count HI={wh} / EN={we} (< {MIN_WORDS}) — enriching {len(batch)} short scenes (round {enrich_round}/2)...", flush=True)
         enrich_prompt = f"""Expand each scene's narration (Roman Hinglish) and narration_en (English) to 46-54 crisp, vivid, dramatic words each.
-Keep the EXACT same plot beat, tone, speaker perspective, and character names — add sensory tension, stakes, and emotional punch (NO filler).
-Return STRICT JSON object ONLY: {{"updates": [{{"id": 1, "narration": "...", "narration_en": "..."}}]}}
+Keep exact same plot beat, tone, and character names. Return STRICT JSON ONLY: {{"updates": [{{"id": 1, "narration": "...", "narration_en": "..."}}]}}
 
 SCENES:
 {json.dumps(batch, ensure_ascii=False)}"""
         try:
-            res = call_gemini(enrich_prompt, keys)
+            res = call_gemini(enrich_prompt, keys, max_output_tokens=16384)
             updates = {}
             for u in (res.get("updates") or []):
-                if not isinstance(u, dict) or "id" not in u:
-                    continue
-                _m_id = re.search(r"\d+", str(u["id"]))
-                if _m_id:
-                    updates[int(_m_id.group(0))] = u
+                if isinstance(u, dict) and "id" in u:
+                    m = re.search(r"\d+", str(u["id"]))
+                    if m:
+                        updates[int(m.group(0))] = u
             changed = 0
             for s in scenes:
                 u = updates.get(int(s["id"]))
@@ -495,19 +614,12 @@ SCENES:
                     changed += 1
             if not changed:
                 break
-            wh2, we2 = _word_counts(scenes)
-            print(f"[GEN] Enriched narration -> HI={wh2} words | EN={we2} words.", flush=True)
         except Exception as e:
             print(f"[GEN] Narration enrich skipped: {e}", flush=True)
             break
 
-    # Ensure every Hindi scene has clean Devanagari TTS text for Indic Parler-TTS
+    # Convert final Hindi narration into pure spoken Devanagari in small reliable batches
     ensure_devanagari_hi(data, keys)
-
-    if locked_chars:
-        merged = dict(data.get("characters") or {})
-        merged.update(locked_chars)
-        data["characters"] = merged
 
     chars_map = data.get("characters", {})
     hi_t_cands = _filter_name_free_variants(data.get("title_variants_hi", []), chars_map)

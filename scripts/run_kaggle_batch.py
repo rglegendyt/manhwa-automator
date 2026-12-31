@@ -1,4 +1,4 @@
-"""Trigger Kaggle T4 x2 notebook remotely (SDXL images + Indic Parler-TTS Hindi audio), poll until COMPLETE, and extract both."""
+"""Trigger Kaggle T4 x2 notebook remotely (SDXL images + Indic Parler-TTS Hindi audio + chunk timings), poll until COMPLETE, and extract all outputs."""
 import argparse
 import base64
 import hashlib
@@ -143,6 +143,7 @@ def main() -> None:
         raise RuntimeError(f"No zip found in {out_dl}")
 
     extracted_audio = 0
+    timings_found = False
     with zipfile.ZipFile(zips[0], "r") as zf:
         for member in zf.namelist():
             norm = member.replace("\\", "/")
@@ -151,6 +152,9 @@ def main() -> None:
                 target = img_dir / name
                 if not target.exists():
                     target.write_bytes(zf.read(member))
+            elif name == "scene_timings.json":
+                (audio_dir / "scene_timings.json").write_bytes(zf.read(member))
+                timings_found = True
             elif (norm.startswith("audio_hi/") or name.startswith("scene_")) and Path(name).suffix.lower() in (".mp3", ".flac", ".wav"):
                 dst_mp3 = audio_dir / (Path(name).stem + ".mp3")
                 raw_bytes = zf.read(member)
@@ -165,7 +169,7 @@ def main() -> None:
     if extracted_images == 0:
         raise RuntimeError(f"No shot_*.png images extracted into {img_dir} — aborting before render!")
     valid_audio = sum(1 for sc in (ep_data.get("scenes") or []) if (audio_dir / f"scene_{int(sc['id']):02d}.mp3").exists() and (audio_dir / f"scene_{int(sc['id']):02d}.mp3").stat().st_size > 1000)
-    print(f"[KG] Extracted {extracted_images} images & {valid_audio}/{expected_scenes} Indic Parler-TTS Hindi clips (zip entries: {extracted_audio}).", flush=True)
+    print(f"[KG] Extracted {extracted_images} images & {valid_audio}/{expected_scenes} Indic Parler-TTS Hindi clips (zip entries: {extracted_audio}, timings_json={timings_found}).", flush=True)
     if valid_audio < expected_scenes:
         raise RuntimeError(f"Expected {expected_scenes} Indic Parler-TTS Hindi audio clips, found only {valid_audio} in {audio_dir}.")
 

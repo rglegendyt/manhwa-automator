@@ -1,13 +1,13 @@
-"""Generate per-scene neural voiceover MP3s (Kokoro-82M for EN, Kaggle Indic Parler-TTS for HI) + ASS/SRT subtitles."""
+"""Generate per-scene neural voiceover MP3s (Kokoro-82M for EN, Kaggle Indic Parler-TTS for HI) with pause_after pacing & real acoustic chunk-synced ASS/SRT subtitles."""
 import argparse
 import json
+import re
 import subprocess
 from pathlib import Path
 
 import numpy as np
 
 # Kokoro-82M English cast: (lang_code, voice_id, speed)
-# All voice weights verified in hexgrad/Kokoro-82M
 KOKORO_EN_CAST = {
     "narrator":  ("a", "am_michael", 1.04),
     "male_lead": ("a", "am_fenrir",  1.06),
@@ -30,16 +30,24 @@ def get_episode_lang(data: dict, episode_dir: Path) -> str:
     return "hi"
 
 
+def get_pause_after(scene: dict) -> float:
+    try:
+        return round(max(0.12, min(0.85, float(scene.get("pause_after", 0.22)))), 3)
+    except Exception:
+        return 0.22
+
+
 def _get_kokoro_pipeline(lang_code: str):
     if lang_code not in _KOKORO_PIPELINES:
         from kokoro import KPipeline
 
         print(f"[VO] Loading Kokoro-82M pipeline (lang_code='{lang_code}')...", flush=True)
-        _KOKORO_PIPELINES[lang_code] = KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
+        _KOKORO_PIPELINES[lang_code] = KPipeline(lang_code=lang_code, repo_id="hexgrad/Kokoro-82M")
     return _KOKORO_PIPELINES[lang_code]
 
 
-def synthesize_kokoro_en(text: str, out_mp3: Path, speaker: str) -> str:
+def synthesize_kokoro_en(text: str, out_mp3: Path, speaker: str) -> tuple[str, list[dict], float]:
+    """Synthesize English speech via Kokoro-82M and return (voice_id, chunk_segments, raw_duration_s)."""
     import soundfile as sf
 
     lang_code, voice_id, speed = KOKORO_EN_CAST.get(speaker, KOKORO_EN_CAST["narrator"])
@@ -48,9 +56,12 @@ def synthesize_kokoro_en(text: str, out_mp3: Path, speaker: str) -> str:
     if not clean_text:
         raise ValueError("Empty English narration text.")
 
+    gap_s = 0.08
+    gap = np.zeros(int(24000 * gap_s), dtype=np.float32)
     chunks: list[np.ndarray] = []
-    gap = np.zeros(int(24000 * 0.08), dtype=np.float32)
-    for _gs, _ps, audio in pipe(clean_text, voice=voice_id, speed=speed, split_pattern=r"(?<=[.!?])\s+"):
+    segments: list[dict] = []
+    cursor = 0.0
+    for gs, _ps, audio in pipe(clean_text, voice=voice_id, speed=speed, split_pattern=r"(?<=[.!?])\s+"):
         if audio is None:
             continue
         arr = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio)
@@ -59,7 +70,13 @@ def synthesize_kokoro_en(text: str, out_mp3: Path, speaker: str) -> str:
             continue
         if chunks:
             chunks.append(gap)
+            cursor += gap_s
+        seg_dur = len(arr) / 24000.0
+        txt = str(gs or "").strip()
+        if txt:
+            segments.append({"start": round(cursor, 3), "end": round(cursor + seg_dur, 3), "text": txt})
         chunks.append(arr)
+        cursor += seg_dur
 
     if not chunks:
         raise RuntimeError(f"Kokoro-82M produced empty audio for voice={voice_id}.")
@@ -83,7 +100,60 @@ def synthesize_kokoro_en(text: str, out_mp3: Path, speaker: str) -> str:
             raise RuntimeError(f"FFmpeg MP3 encode failed:\n{res.stderr[-800:]}")
     finally:
         tmp_wav.unlink(missing_ok=True)
-    return voice_id
+    return voice_id, segments, len(full) / 24000.0
+
+
+def _scale_segments(segments: list[dict], raw_dur: float, target_dur: float) -> list[dict]:
+    if not segments or raw_dur <= 0 or target_dur <= 0:
+        return segments
+    ratio = target_dur / raw_dur
+    out = []
+    for seg in segments:
+        st = max(0.0, min(target_dur, float(seg["start"]) * ratio))
+        en = max(st, min(target_dur, float(seg["end"]) * ratio))
+        out.append({"start": round(st, 3), "end": round(en, 3), "text": seg["text"]})
+    return out
+
+
+def map_hi_segments(narration: str, timing_entry: dict | None, audio_dur: float) -> list[dict]:
+    """Map real Kaggle Indic Parler-TTS chunk durations onto readable Roman Hinglish caption text."""
+    if not timing_entry or not isinstance(timing_entry, dict):
+        return []
+    chunk_durs = [float(x) for x in (timing_entry.get("chunks") or []) if float(x) > 0]
+    gap_s = float(timing_entry.get("gap_s", 0.16))
+    raw_total = float(timing_entry.get("total_s") or (sum(chunk_durs) + gap_s * max(0, len(chunk_durs) - 1)))
+    if not chunk_durs or raw_total <= 0:
+        return []
+
+    sentences = [p.strip() for p in re.split(r"(?<=[।!?\.])\s+", narration.strip()) if p.strip()]
+    texts: list[str]
+    if len(sentences) == len(chunk_durs):
+        texts = sentences
+    else:
+        words = narration.split()
+        if not words:
+            return []
+        dur_sum = sum(chunk_durs)
+        texts = []
+        w_idx = 0
+        for ci, cd in enumerate(chunk_durs):
+            if ci == len(chunk_durs) - 1:
+                take = words[w_idx:]
+            else:
+                share = max(1, int(round(len(words) * (cd / dur_sum))))
+                take = words[w_idx : w_idx + share]
+                w_idx += len(take)
+            texts.append(" ".join(take))
+
+    segs = []
+    cur = 0.0
+    for ci, (txt, cd) in enumerate(zip(texts, chunk_durs)):
+        if ci > 0:
+            cur += gap_s
+        if txt.strip():
+            segs.append({"start": cur, "end": cur + cd, "text": txt.strip()})
+        cur += cd
+    return _scale_segments(segs, raw_total, audio_dur)
 
 
 def trim_silence(mp3_path: Path, is_villain: bool = False) -> None:
@@ -147,12 +217,50 @@ def fmt_srt_time(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
+def _scene_caption_events(sc: dict, scene_start: float) -> list[tuple[float, float, str]]:
+    dur = float(sc["duration"])
+    segs = sc.get("caption_segments") or []
+    events: list[tuple[float, float, str]] = []
+    if segs:
+        for seg in segs:
+            words = str(seg.get("text", "")).split()
+            if not words:
+                continue
+            s0 = scene_start + float(seg.get("start", 0.0))
+            s1 = scene_start + float(seg.get("end", dur))
+            span = max(0.2, s1 - s0)
+            chunks = [" ".join(words[i : i + 14]) for i in range(0, len(words), 14)]
+            step = span / len(chunks)
+            for ci, ch in enumerate(chunks):
+                st = s0 + ci * step
+                en = s1 if ci == len(chunks) - 1 else st + step
+                events.append((st, en, ch))
+        if events:
+            return events
+
+    words = str(sc.get("narration", "")).split()
+    if not words:
+        return []
+    chunks = [" ".join(words[i : i + 14]) for i in range(0, len(words), 14)]
+    step = dur / len(chunks)
+    for ci, ch in enumerate(chunks):
+        st = scene_start + ci * step
+        en = scene_start + dur if ci == len(chunks) - 1 else st + step
+        events.append((st, en, ch))
+    return events
+
+
 def write_srt_subtitles(scenes: list[dict], out_path: Path) -> None:
     blocks = []
     cursor = 0.0
-    for idx, sc in enumerate(scenes, start=1):
+    idx = 1
+    for sc in scenes:
         dur = float(sc["duration"])
-        blocks.append(f"{idx}\n{fmt_srt_time(cursor)} --> {fmt_srt_time(cursor + dur)}\n{sc['narration'].strip()}\n")
+        events = _scene_caption_events(sc, cursor)
+        if events:
+            for st, en, txt in events:
+                blocks.append(f"{idx}\n{fmt_srt_time(st)} --> {fmt_srt_time(en)}\n{txt}\n")
+                idx += 1
         cursor += dur
     out_path.write_text("\n".join(blocks), encoding="utf-8")
 
@@ -175,18 +283,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     cursor = 0.0
     for sc in scenes:
         dur = float(sc["duration"])
-        words = str(sc.get("narration", "")).split()
-        if not words:
-            cursor += dur
-            continue
-        chunks = [" ".join(words[i : i + 14]) for i in range(0, len(words), 14)]
-        step = dur / len(chunks)
-        for ci, ch in enumerate(chunks):
-            st = cursor + ci * step
-            en = cursor + dur if ci == len(chunks) - 1 else st + step
+        for st, en, ch in _scene_caption_events(sc, cursor):
             lines.append(f"Dialogue: 0,{fmt_ass_time(st)},{fmt_ass_time(en)},Default,,0,0,0,,{wrap_caption(ch)}")
         cursor += dur
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _load_json_dict(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
 
 
 def _load_trimmed_set(marker: Path) -> set[str]:
@@ -212,19 +322,22 @@ def run(episode_dir: Path, force: bool = False) -> None:
 
     trimmed_marker = audio_dir / ".trimmed_scenes.json"
     trimmed = _load_trimmed_set(trimmed_marker)
+    hi_timings = _load_json_dict(audio_dir / "scene_timings.json") if lang == "hi" else {}
 
     engine_label = "Kokoro-82M" if lang == "en" else "Indic Parler-TTS (Kaggle T4 x2)"
     print(f"[VO] Episode={episode_dir.name} | lang={lang} | engine={engine_label}", flush=True)
 
     missing_hi: list[int] = []
+    synced_count = 0
     for sc in data["scenes"]:
         sid = int(sc["id"])
         speaker = (sc.get("speaker") or "narrator").strip().lower()
         mp3_path = audio_dir / f"scene_{sid:02d}.mp3"
         has_valid = mp3_path.exists() and mp3_path.stat().st_size > 1000
+        raw_segs: list[dict] = []
+        raw_dur = 0.0
 
         if lang == "hi":
-            # Hindi audio is generated on Kaggle T4 x2 using Indic Parler-TTS.
             if not has_valid:
                 missing_hi.append(sid)
                 continue
@@ -234,10 +347,15 @@ def run(episode_dir: Path, force: bool = False) -> None:
                 print(f"[VO] Ready Hindi Parler-TTS {mp3_path.name} ({speaker})", flush=True)
             else:
                 print(f"[VO] Reusing trimmed {mp3_path.name}", flush=True)
+            audio_dur = get_audio_duration(mp3_path)
+            segs = map_hi_segments(str(sc.get("narration", "")), hi_timings.get(str(sid)), audio_dur)
+            if segs:
+                sc["caption_segments"] = segs
+                synced_count += 1
         else:
             if force or not has_valid:
                 print(f"[VO] Scene {sid:02d} ({speaker}) via Kokoro-82M...", flush=True)
-                used_voice = synthesize_kokoro_en(sc["narration"], mp3_path, speaker)
+                used_voice, raw_segs, raw_dur = synthesize_kokoro_en(sc["narration"], mp3_path, speaker)
                 trim_silence(mp3_path, is_villain=(speaker == "villain"))
                 trimmed.add(mp3_path.name)
                 print(f"  [VO] Saved {mp3_path.name} ({used_voice})", flush=True)
@@ -247,9 +365,13 @@ def run(episode_dir: Path, force: bool = False) -> None:
                 print(f"[VO] Trimmed existing {mp3_path.name}", flush=True)
             else:
                 print(f"[VO] Reusing {mp3_path.name}", flush=True)
+            audio_dur = get_audio_duration(mp3_path)
+            if raw_segs:
+                sc["caption_segments"] = _scale_segments(raw_segs, raw_dur, audio_dur)
+                synced_count += 1
 
         sc["audio_file"] = mp3_path.name
-        sc["duration"] = round(get_audio_duration(mp3_path) + 0.22, 3)
+        sc["duration"] = round(audio_dur + get_pause_after(sc), 3)
 
     if missing_hi:
         raise RuntimeError(
@@ -262,7 +384,7 @@ def run(episode_dir: Path, force: bool = False) -> None:
     write_ass_subtitles(data["scenes"], audio_dir / "captions.ass", int(data.get("width", 1920)), int(data.get("height", 1080)))
     write_srt_subtitles(data["scenes"], audio_dir / "captions.srt")
     total = sum(s["duration"] for s in data["scenes"])
-    print(f"[VO] Done! Engine={engine_label} | Total: {total:.1f}s ({total/60:.2f} min)", flush=True)
+    print(f"[VO] Done! Engine={engine_label} | Total: {total:.1f}s ({total/60:.2f} min) | Chunk-synced scenes: {synced_count}/{len(data['scenes'])}", flush=True)
 
 
 def main() -> None:
