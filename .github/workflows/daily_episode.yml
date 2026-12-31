@@ -187,24 +187,24 @@ jobs:
 
           PART_NUM=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(int(d.get('part_number', 1)))")
           if [ -n "$HI_VID" ]; then
-            python scripts/series_linker.py --state series_state.json --lang hi --token secrets/yt_token_hi.json --video-id "$HI_VID" --part "$PART_NUM" --title "$HI_TITLE" || true
+            python scripts/series_linker.py --state series_state.json --lang hi --token secrets/yt_token_hi.json --video-id="$HI_VID" --part "$PART_NUM" --title "$HI_TITLE" || true
           fi
           if [ -n "$EN_VID" ]; then
-            python scripts/series_linker.py --state series_state.json --lang en --token secrets/yt_token_en.json --video-id "$EN_VID" --part "$PART_NUM" --title "$EN_TITLE" || true
+            python scripts/series_linker.py --state series_state.json --lang en --token secrets/yt_token_en.json --video-id="$EN_VID" --part "$PART_NUM" --title "$EN_TITLE" || true
           fi
           if [ -n "$HI_VID" ]; then
             HI_TITLE_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); ts=d.get('hi_titles',[]); print(ts[1]['text'] if len(ts)>1 else '')" 2>/dev/null || true)
             HI_HOOK_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); hs=d.get('hi_hooks',[]); print(hs[1]['text'] if len(hs)>1 else '')" 2>/dev/null || true)
             cp "$THUMB_HI" "ab_thumbs/${HI_VID}_a.jpg"
             python scripts/make_thumbnail.py --episode "$EP" --lang hi --out "ab_thumbs/${HI_VID}_b.jpg" --hook "$HI_HOOK_B" || true
-            python scripts/ab_tester.py register --state ab_tests.json --video-id "$HI_VID" --lang hi --title-a "$HI_TITLE" --title-b "$HI_TITLE_B" --thumb-a "ab_thumbs/${HI_VID}_a.jpg" --thumb-b "ab_thumbs/${HI_VID}_b.jpg" || true
+            python scripts/ab_tester.py register --state ab_tests.json --video-id="$HI_VID" --lang hi --title-a "$HI_TITLE" --title-b "$HI_TITLE_B" --thumb-a "ab_thumbs/${HI_VID}_a.jpg" --thumb-b "ab_thumbs/${HI_VID}_b.jpg" || true
           fi
           if [ -n "$EN_VID" ]; then
             EN_TITLE_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); ts=d.get('en_titles',[]); print(ts[1]['text'] if len(ts)>1 else '')" 2>/dev/null || true)
             EN_HOOK_B=$(python -c "import json, pathlib; d=json.loads(pathlib.Path('episodes/${EP}/ab_variants.json').read_text()); hs=d.get('en_hooks',[]); print(hs[1]['text'] if len(hs)>1 else '')" 2>/dev/null || true)
             cp "$THUMB_EN" "ab_thumbs/${EN_VID}_a.jpg"
             python scripts/make_thumbnail.py --episode "${EP}_en" --lang en --out "ab_thumbs/${EN_VID}_b.jpg" --hook "$EN_HOOK_B" || true
-            python scripts/ab_tester.py register --state ab_tests.json --video-id "$EN_VID" --lang en --title-a "$EN_TITLE" --title-b "$EN_TITLE_B" --thumb-a "ab_thumbs/${EN_VID}_a.jpg" --thumb-b "ab_thumbs/${EN_VID}_b.jpg" || true
+            python scripts/ab_tester.py register --state ab_tests.json --video-id="$EN_VID" --lang en --title-a "$EN_TITLE" --title-b "$EN_TITLE_B" --thumb-a "ab_thumbs/${EN_VID}_a.jpg" --thumb-b "ab_thumbs/${EN_VID}_b.jpg" || true
           fi
 
           cat <<EOF > upload_links.txt
