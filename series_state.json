@@ -1,34 +1,24 @@
 {
-  "active": false,
+  "active": true,
   "series_title": "Fired Poor Intern Buys Out His Arrogant Boss",
-  "last_episode_id": "ep_20261230",
-  "last_part": 0,
-  "last_cliffhanger": "As the arrogant boss collapses in utter shock seeing the 51% transfer complete, the system flashes a mysterious VIP auction invite for a midnight takeover of the entire family estate.",
+  "last_episode_id": "ep_20261231",
+  "last_part": 1,
+  "last_cliffhanger": "After buying 51% majority equity in the island fortress and throwing his begging ex-wife and ruined boss into the outer lobby, the protagonist's system screen suddenly updates with a red classified tier: the island's secret lower vault already holds an unknown sovereign syndicate awaiting orders.",
   "characters": {
-    "mc": "Young 24-year-old male intern with sharp angular jaw, messy black hair, tired dark circles under piercing gray eyes, wearing a worn-out cheap formal suit with a frayed collar.",
-    "villain": "Arrogant 40-year-old corporate CEO, slicked-back silver hair, expensive tailored Italian designer suit, gold luxury watch, sneering expression with cold arrogant eyes.",
-    "ally": "Smart 27-year-old female executive assistant, sharp professional attire, glasses, loyal observant expression, carrying a leather tablet folder."
+    "mc": "Ayaan: 23-year-old lean athletic young man, messy jet-black manhwa hair, sharp amber-gold eyes, wearing a faded navy intern blazer over a white crewneck, later clad in an ultra-sleek bespoke charcoal tactical overcoat.",
+    "villain": "Vikram Singhania: 36-year-old arrogant hedge-fund billionaire, slicked-back pompadour hair, sharp hooked nose, cold contemptuous gaze, dressed in a three-piece emerald-green designer suit with gold cufflinks.",
+    "ally": "Meera: 25-year-old brilliant former chief logistics architect of the bunker project, sleek bob-cut dark brown hair with sharp bangs, framed glasses, sharp almond eyes, wearing an austere high-collar white corporate suit."
   },
-  "updated_at": "2026-12-30T05:00:10.242443+00:00",
+  "updated_at": "2026-12-31T12:30:25.512421+00:00",
   "part_videos": {
-    "hi": [
-      {
-        "part": 1,
-        "video_id": "6JCydafljrw",
-        "url": "https://youtu.be/6JCydafljrw",
-        "title": "₹500 Crore Chahiye? Fired Intern Ne Apne Arrogant Boss Ko Hi Khareed Liya!",
-        "uploaded_at": "2026-12-30T07:08:48.648901+00:00"
-      }
-    ],
     "en": [
       {
         "part": 1,
-        "video_id": "rtb5Jq9ftTY",
-        "url": "https://youtu.be/rtb5Jq9ftTY",
-        "title": "Fired Poor Intern Buys Out Arrogant Boss With ₹500 Crore Infinite Cashback System!",
-        "uploaded_at": "2026-12-30T07:08:48.935163+00:00"
+        "video_id": "QXLGEQ-3oCo",
+        "url": "https://youtu.be/QXLGEQ-3oCo",
+        "title": "Fired Intern Buys 51% Of Arrogant Boss's $10 Billion Island Bunker! | Manhwa",
+        "uploaded_at": "2026-12-31T14:50:35.831038+00:00"
       }
     ]
-  },
-  "note": "ep_20261230 deleted per user request; next run starts fresh Ep 1."
+  }
 }
