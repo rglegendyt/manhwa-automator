@@ -4,6 +4,7 @@ import json
 import os
 import random
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -249,7 +250,6 @@ Return STRICT valid JSON only (no markdown fences) with this exact structure:
       "system_ui": "SYSTEM ACTIVATED",
       "characters": ["mc"],
       "narration": "Rich conversational Hinglish narration beat in Roman script for readable captions (~42-50 words, 2 punchy dramatic sentences).",
-      "narration_hi_dev": "उसी हिंदी नरेशन का शुद्ध देवनागरी रूप, जहां अंग्रेज़ी शब्द भी देवनागरी में लिखे हों जैसे सिस्टम, करोड़, बॉस, कंपनी, और संख्याएं शब्दों में हों जैसे पांच सौ करोड़।",
       "narration_en": "Matching dramatic English narration beat (~40-48 words, 2 punchy dramatic sentences).",
       "image_prompt": "Rich detailed camera angle + setting + props + lighting + character action, no text",
       "video_prompt": "Short cinematic motion prompt for hero_i2v shots or empty string"
@@ -259,7 +259,7 @@ Return STRICT valid JSON only (no markdown fences) with this exact structure:
 
 Rules:
 - Generate EXACTLY 60 to 65 scenes (minimum 15-17 min episode).
-- Write 42-50 words for every scene's narration (Roman Hinglish), exact matching pure Devanagari in narration_hi_dev (NO Latin letters, NO digits, NO currency symbols like ₹/$ or %), and 40-48 words for narration_en (English) using vivid, fast-paced storytelling.
+- Write 42-50 words for every scene's narration (Roman Hinglish) and 40-48 words for narration_en (English) using vivid, fast-paced storytelling (no filler).
 - Mix wide establishing shots, prop close-ups, reaction shots, and 6-8 hero_i2v shots.
 - Allowed speaker values: narrator, male_lead, female, villain, ally.
 - Allowed mood values: tension, action, reveal, emotional.
@@ -272,27 +272,52 @@ Rules:
 """.strip()
 
 
+def _clean_and_parse_json(raw: str) -> dict:
+    txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.IGNORECASE)
+    first, last = txt.find("{"), txt.rfind("}")
+    if first != -1 and last > first:
+        txt = txt[first : last + 1]
+    try:
+        return json.loads(txt, strict=False)
+    except json.JSONDecodeError:
+        # Remove common LLM JSON glitches (trailing commas before } or ])
+        repaired = re.sub(r",\s*([}\]])", r"\1", txt)
+        return json.loads(repaired, strict=False)
+
+
 def call_gemini(prompt: str, keys: list[str]) -> dict:
     models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
     last_err = ""
-    for k_idx, key in enumerate(keys, start=1):
-        client = genai.Client(api_key=key)
-        for model in models:
-            try:
-                print(f"[GEN] Trying key#{k_idx} / {model}...", flush=True)
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.92,
-                    ),
-                )
-                raw = re.sub(r"^```json\s*|\s*```$", "", (resp.text or "").strip(), flags=re.IGNORECASE)
-                return json.loads(raw, strict=False)
-            except Exception as e:
-                last_err = f"key#{k_idx} {model}: {e}"
-                print(f"  [GEN] Failed: {last_err}", flush=True)
+    for model in models:
+        for k_idx, key in enumerate(keys, start=1):
+            client = genai.Client(api_key=key)
+            for attempt in range(1, 3):
+                try:
+                    print(f"[GEN] Trying {model} / key#{k_idx} (attempt {attempt}/2)...", flush=True)
+                    resp = client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.88 if attempt == 1 else 0.72,
+                            max_output_tokens=32768,
+                        ),
+                    )
+                    try:
+                        return _clean_and_parse_json(resp.text or "")
+                    except Exception as pe:
+                        fr = ""
+                        try:
+                            fr = f" finish_reason={resp.candidates[0].finish_reason}"
+                        except Exception:
+                            pass
+                        raise RuntimeError(f"JSON parse failed ({pe}){fr}") from pe
+                except Exception as e:
+                    last_err = f"{model} key#{k_idx} try#{attempt}: {e}"
+                    print(f"  [GEN] Failed: {last_err}", flush=True)
+                    if attempt < 2:
+                        wait_s = 6 if "503" in str(e) or "429" in str(e) or "UNAVAILABLE" in str(e) else 3
+                        time.sleep(wait_s)
     raise RuntimeError(f"All Gemini keys/models failed. Last error: {last_err}")
 
 
@@ -317,8 +342,8 @@ def ensure_devanagari_hi(data: dict, keys: list[str]) -> None:
             print(f"[TTS-TEXT] All {len(scenes)} scenes have clean Devanagari narration_hi_dev.", flush=True)
             return
         print(f"[TTS-TEXT] Converting {len(missing)} scene(s) to pure spoken Devanagari (pass {_pass + 1}/2)...", flush=True)
-        for i in range(0, len(missing), 20):
-            chunk = missing[i : i + 20]
+        for i in range(0, len(missing), 15):
+            chunk = missing[i : i + 15]
             prompt = f"""Convert each Roman Hinglish narration line into pure spoken Devanagari Hindi for a neural TTS model (Indic Parler-TTS).
 Rules:
 - Preserve exact meaning, pacing, punctuation (। ? ! ,), and dramatic flow.
@@ -399,7 +424,7 @@ def main() -> None:
         cont_prompt = f"""Continue this Korean manhwa episode seamlessly right after the scene: "{last_nar}".
 Series: {data.get('series_title', series_title)} (Part {part_num}).
 Characters (keep exact keys): {json.dumps(data.get('characters', {}), ensure_ascii=False)}
-Generate EXACTLY {need} MORE high-tension scenes (~42-50 words in narration [Roman Hinglish], exact pure Devanagari in narration_hi_dev [zero Latin/digits/symbols], and ~40-48 words in narration_en each). {end_rule}
+Generate EXACTLY {need} MORE high-tension scenes (~42-50 words in narration [Roman Hinglish] and ~40-48 words in narration_en each). {end_rule}
 Keep it grounded in wealth revenge, betrayal/regret, or survival hoarding (NO orbital strikes or sci-fi doomsday).
 Return STRICT JSON object ONLY: {{"scenes": [ ...same scene schema... ]}}"""
         try:
@@ -439,9 +464,9 @@ Return STRICT JSON object ONLY: {{"scenes": [ ...same scene schema... ]}}"""
             print(f"[GEN] Word check stop: HI={wh}, EN={we} (all scenes already >= 46 words).", flush=True)
             break
         print(f"[GEN] Word count HI={wh} / EN={we} (< {MIN_WORDS}) — enriching {len(batch)} short scenes (round {enrich_round}/3)...", flush=True)
-        enrich_prompt = f"""Expand each scene's narration (Roman Hinglish), narration_hi_dev (EXACT matching pure spoken Devanagari, NO Latin/digits/symbols), and narration_en (English) to 46-54 crisp, vivid, dramatic words each.
+        enrich_prompt = f"""Expand each scene's narration (Roman Hinglish) and narration_en (English) to 46-54 crisp, vivid, dramatic words each.
 Keep the EXACT same plot beat, tone, speaker perspective, and character names — add sensory tension, stakes, and emotional punch (NO filler).
-Return STRICT JSON object ONLY: {{"updates": [{{"id": 1, "narration": "...", "narration_hi_dev": "...", "narration_en": "..."}}]}}
+Return STRICT JSON object ONLY: {{"updates": [{{"id": 1, "narration": "...", "narration_en": "..."}}]}}
 
 SCENES:
 {json.dumps(batch, ensure_ascii=False)}"""
@@ -460,12 +485,10 @@ SCENES:
                 if not u:
                     continue
                 new_hi = str(u.get("narration", "")).strip()
-                new_dev = str(u.get("narration_hi_dev", "")).strip()
                 new_en = str(u.get("narration_en", "")).strip()
                 if len(new_hi.split()) > len(str(s.get("narration", "")).split()):
                     s["narration"] = new_hi
-                    # Keep Devanagari in sync; if missing, force transliteration in ensure_devanagari_hi()
-                    s["narration_hi_dev"] = new_dev if _devanagari_ok(new_dev) else ""
+                    s["narration_hi_dev"] = ""
                     changed += 1
                 if len(new_en.split()) > len(str(s.get("narration_en", "")).split()):
                     s["narration_en"] = new_en
