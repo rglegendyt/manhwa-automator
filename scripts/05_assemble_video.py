@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-CHUNK_SIZE = 8
+CHUNK_SIZE = 14
 SAMPLE_RATE = 44100
 
 
@@ -256,6 +256,11 @@ def xfade_group(items: list[dict], fade_dur: float, out_mp4: Path, fps: int) -> 
         str(out_mp4),
     ]
     run_cmd(cmd, label=out_mp4.stem)
+    # Reclaim intermediate clip disk immediately (critical for 40-min episodes on 14 GB runners)
+    for it in items:
+        p = Path(it["path"])
+        if p.exists() and p != out_mp4:
+            p.unlink(missing_ok=True)
 
 
 def _shift_ass_file(ass_p: Path, shift_s: float) -> None:
@@ -525,6 +530,10 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
         ],
         label="master_loudnorm",
     )
+    raw_master_wav.unlink(missing_ok=True)
+    a_concat.unlink(missing_ok=True)
+    for ap in audio_parts:
+        ap.unlink(missing_ok=True)
 
     final_mp4 = out_dir / f"final_{episode_dir.name}.mp4"
     fade_out_st = max(0.0, total_video_dur - 1.2)

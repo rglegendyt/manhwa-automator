@@ -220,6 +220,11 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def _shot_sort_key(path: Path) -> tuple[int, str]:
+    m = re.search(r"(\d+)", path.stem)
+    return (int(m.group(1)) if m else 999999, path.name)
+
+
 def pick_best_image(episode_dir: Path, data: dict) -> Path:
     images_dir = episode_dir / "images"
     for name in ("thumbnail_bg.png", "thumbnail_bg.jpg", "thumbnail_bg.jpeg", "thumbnail_bg.webp"):
@@ -237,7 +242,7 @@ def pick_best_image(episode_dir: Path, data: dict) -> Path:
         cand = images_dir / name
         if cand.exists():
             return cand
-    all_imgs = sorted(images_dir.glob("shot_*.png")) + sorted(images_dir.glob("shot_*.jpg"))
+    all_imgs = sorted(list(images_dir.glob("shot_*.png")) + list(images_dir.glob("shot_*.jpg")), key=_shot_sort_key)
     if all_imgs:
         return all_imgs[0]
     raise FileNotFoundError(f"No shot images found in {images_dir}")
@@ -339,7 +344,9 @@ def build_thumbnail(episode_dir: Path, out_path: Path, lang: str = "en", hook_ov
     bot_t = lines[1] if len(lines) > 1 else ""
 
     part_no = data.get("part_number")
-    if isinstance(part_no, int) or (isinstance(part_no, str) and part_no.isdigit()):
+    if data.get("standalone"):
+        ep_num = "FULL"
+    elif isinstance(part_no, int) or (isinstance(part_no, str) and part_no.isdigit()):
         ep_num = f"PART {int(part_no):02d}"
     else:
         m = re.search(r"ep_?(\d+)", episode_dir.name, flags=re.IGNORECASE)

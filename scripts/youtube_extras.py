@@ -20,7 +20,7 @@ def fmt_timestamp(sec: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def build_chapters_text(episode_json_path: Path, max_chapters: int = 8) -> str:
+def build_chapters_text(episode_json_path: Path, max_chapters: int = 10) -> str:
     if not episode_json_path.exists():
         return ""
     data = json.loads(episode_json_path.read_text(encoding="utf-8"))
@@ -29,30 +29,35 @@ def build_chapters_text(episode_json_path: Path, max_chapters: int = 8) -> str:
         return ""
 
     offset = float(data.get("cold_open_sec", 0.0))
-    chapters: list[tuple[float, str]] = []
+    explicit: list[tuple[float, str]] = []
+    ui_fallback: list[tuple[float, str]] = []
     cursor = offset
-    last_ts = -999.0
+    last_exp = -999.0
+    last_ui = -999.0
     for idx, sc in enumerate(scenes):
         dur = float(sc.get("duration", 0.0))
         label = (sc.get("chapter") or "").strip()
         if idx == 0:
-            chapters.append((0.0, "Cold Open" if offset > 0 else (label or "Intro")))
-            last_ts = 0.0
-        elif label and (cursor - last_ts >= 15.0):
-            chapters.append((cursor, label))
-            last_ts = cursor
-        elif sc.get("system_ui") and (cursor - last_ts >= 25.0) and len(chapters) < max_chapters:
+            explicit.append((0.0, "Cold Open" if offset > 0 else (label or "Intro")))
+            last_exp = 0.0
+        elif label and (cursor - last_exp >= 15.0):
+            explicit.append((cursor, label))
+            last_exp = cursor
+        elif sc.get("system_ui") and (cursor - last_ui >= 25.0):
             ui_line = str(sc["system_ui"]).splitlines()[0].strip()[:36]
-            chapters.append((cursor, ui_line.title() if ui_line.isupper() else ui_line))
-            last_ts = cursor
+            ui_fallback.append((cursor, ui_line.title() if ui_line.isupper() else ui_line))
+            last_ui = cursor
         cursor += dur
+
+    # Prioritize real act/chapter labels so 40-min episodes don't fill every chapter slot with system alerts
+    chapters = explicit if len(explicit) >= 3 else sorted(explicit + ui_fallback, key=lambda x: x[0])
 
     # Ensure at least 3 meaningful chapters even if Gemini skipped chapter labels
     if len(chapters) < 3 and cursor >= 60.0:
         chapters = [
             (0.0, "Intro"),
             (cursor * 0.35, "The Twist"),
-            (cursor * 0.72, "Climax & Cliffhanger"),
+            (cursor * 0.72, "Climax & Resolution"),
         ]
     chapters = chapters[:max_chapters]
     lines = ["Chapters:"] + [f"{fmt_timestamp(ts)} {lbl}" for ts, lbl in chapters]

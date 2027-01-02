@@ -146,12 +146,17 @@ def build_chapters(part_durations: list[tuple[int, float]]) -> str:
     return "\n".join(lines)
 
 
+def _shot_sort_key(path: Path) -> tuple[int, str]:
+    m = re.search(r"(\d+)", path.stem)
+    return (int(m.group(1)) if m else 999999, path.name)
+
+
 def _pick_marathon_thumb_src(fallback_src: Path) -> Path:
     cands: list[Path] = []
     if fallback_src.exists():
         cands.append(fallback_src)
         img_dir = fallback_src.parent
-        cands.extend(sorted(p for p in img_dir.glob("shot_*.png") if p != fallback_src))
+        cands.extend(sorted((p for p in img_dir.glob("shot_*.png") if p != fallback_src), key=_shot_sort_key))
     best, _ = pick_best_clean_image(cands)
     return best if best is not None else fallback_src
 

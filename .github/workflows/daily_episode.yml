@@ -14,6 +14,10 @@ on:
         description: 'Custom idea (leave blank to auto-continue current series or start a brand-new one)'
         required: false
         default: ''
+      target_minutes:
+        description: 'Target episode length in minutes (default 40 = 8 acts x 20 scenes = 160 unique SDXL scenes)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -25,7 +29,7 @@ concurrency:
 jobs:
   build-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 350
 
     steps:
       - name: Checkout repository
@@ -102,11 +106,14 @@ jobs:
             --min-views "$AB_TEST_MIN_VIEWS" \
             --max-hours "$AB_TEST_MAX_HOURS" || true
 
-      - name: Generate HI + EN script (series continuation + Devanagari TTS text + A/B hooks + moods + speakers)
+      - name: Generate HI + EN script (8-act standalone ~40m default + inline Devanagari TTS text + A/B hooks + moods + speakers)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
-          MAX_PARTS_PER_SERIES: ${{ vars.MAX_PARTS_PER_SERIES || '3' }}
+          GEMINI_SCRIPT_MODELS: ${{ vars.GEMINI_SCRIPT_MODELS }}
+          INPUT_TARGET_MINUTES: ${{ github.event.inputs.target_minutes }}
+          VAR_TARGET_MINUTES: ${{ vars.TARGET_MINUTES || '40' }}
+          VAR_MAX_PARTS: ${{ vars.MAX_PARTS_PER_SERIES }}
           INPUT_EP: ${{ github.event.inputs.episode_id }}
           INPUT_IDEA: ${{ github.event.inputs.idea }}
         run: |
@@ -118,7 +125,19 @@ jobs:
           if [ -z "$IDEA" ]; then
             IDEA="auto"
           fi
+          TM="$INPUT_TARGET_MINUTES"
+          if [ -z "$TM" ]; then
+            TM="$VAR_TARGET_MINUTES"
+          fi
+          MP="$VAR_MAX_PARTS"
+          if [ -z "$MP" ]; then
+            if [ "$TM" -ge 30 ]; then MP="1"; else MP="3"; fi
+          fi
+          export TARGET_MINUTES="$TM"
+          export MAX_PARTS_PER_SERIES="$MP"
           echo "EP=$EP" >> "$GITHUB_ENV"
+          echo "TARGET_MINUTES=$TM" >> "$GITHUB_ENV"
+          echo "EFFECTIVE_MAX_PARTS=$MP" >> "$GITHUB_ENV"
           python scripts/01_generate_script.py --episode "$EP" --idea "$IDEA"
 
       - name: Generate manhwa SDXL images & lossless Indic Parler-TTS Hindi WAV on Kaggle T4 x2
@@ -132,19 +151,25 @@ jobs:
           cp --update=none "episodes/${EP}/images/"shot_*.png "episodes/${EP}_en/images/" || true
           cp --update=none "episodes/${EP}/images/thumbnail_bg.png" "episodes/${EP}_en/images/" 2>/dev/null || true
 
-      - name: Render Hindi 1080p MP4 (oversampled zooms, crossfades, clean CC, lossless WAV -> single AAC)
+      - name: Render Hindi 1080p MP4 (oversampled zooms, 2-pass crossfades, clean CC, lossless WAV -> single AAC)
         env:
           ENABLE_BURNED_CAPTIONS: ${{ vars.ENABLE_BURNED_CAPTIONS || 'false' }}
           ENABLE_COLD_OPEN: ${{ vars.ENABLE_COLD_OPEN || 'false' }}
           ENABLE_CALLOUTS: ${{ vars.ENABLE_CALLOUTS || 'false' }}
-        run: python scripts/run_episode.py --episode "$EP" --fade 0.6
+        run: |
+          python scripts/run_episode.py --episode "$EP" --fade 0.6
+          rm -rf "episodes/${EP}/output/_tmp" "episodes/${EP}/audio/_clean" "episodes/${EP}/audio/master_audio.wav" "episodes/${EP}/audio/"scene_*.wav
+          df -h /
 
       - name: Render English 1080p MP4 (Kokoro-82M lossless WAV -> single AAC)
         env:
           ENABLE_BURNED_CAPTIONS: ${{ vars.ENABLE_BURNED_CAPTIONS || 'false' }}
           ENABLE_COLD_OPEN: ${{ vars.ENABLE_COLD_OPEN || 'false' }}
           ENABLE_CALLOUTS: ${{ vars.ENABLE_CALLOUTS || 'false' }}
-        run: python scripts/run_episode.py --episode "${EP}_en" --fade 0.6
+        run: |
+          python scripts/run_episode.py --episode "${EP}_en" --fade 0.6
+          rm -rf "episodes/${EP}_en/output/_tmp" "episodes/${EP}_en/audio/_clean" "episodes/${EP}_en/audio/master_audio.wav" "episodes/${EP}_en/audio/"scene_*.wav
+          df -h /
 
       - name: Generate custom Pillow thumbnails (HI + EN)
         run: |
@@ -238,17 +263,20 @@ jobs:
             python -c "import json, pathlib; p=pathlib.Path('episodes/${EP}/ab_variants.json'); print(json.dumps(json.loads(p.read_text()), indent=2, ensure_ascii=False) if p.exists() else 'none')"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Archive part to Drive & stitch FULL MOVIE marathon on series finale (~40-48 min)
+      - name: Archive part to Drive & stitch FULL MOVIE marathon on multi-part series finale
         if: success()
         env:
           GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          MAX_PARTS_PER_SERIES: ${{ vars.MAX_PARTS_PER_SERIES || '3' }}
         run: |
+          MAX_P="${EFFECTIVE_MAX_PARTS:-1}"
+          if [ "$MAX_P" -lt 2 ]; then
+            echo "Standalone full-length episode mode (MAX_PARTS_PER_SERIES=${MAX_P}) — skipping multi-part Drive archive & marathon stitch."
+            exit 0
+          fi
           SERIES=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print((d.get('series_title') or 'Manhwa').strip())")
           PART_NUM=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(int(d.get('part_number', 1)))")
           TAGS=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(','.join(d.get('tags',['manhwa'])))")
-          MAX_P="${MAX_PARTS_PER_SERIES:-3}"
           python scripts/series_marathon.py archive --series "$SERIES" --part "$PART_NUM" --hi-mp4 "episodes/${EP}/output/final_${EP}.mp4" --en-mp4 "episodes/${EP}_en/output/final_${EP}_en.mp4" || true
           if [ "$PART_NUM" -ge "$MAX_P" ]; then
             echo "Freeing _tmp/ render cache before Part ${PART_NUM}/${MAX_P} marathon stitch..."

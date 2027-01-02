@@ -175,6 +175,51 @@ jobs:
           print('series_marathon self-test OK:', t)
           PY
 
+      - name: Self-test 40-min scaling, 100+ scene numeric sorting & 10-chapter prioritization
+        run: |
+          python - <<'PY'
+          import importlib, json, sys, types
+          from pathlib import Path
+          sys.modules.setdefault('google', types.ModuleType('google'))
+          genai_mod = types.ModuleType('google.genai')
+          genai_mod.types = types.SimpleNamespace(GenerateContentConfig=object)
+          sys.modules['google.genai'] = genai_mod
+          sys.modules['google'].genai = genai_mod
+          sys.path.insert(0, 'scripts')
+
+          sg = importlib.import_module('01_generate_script')
+          p40 = sg.compute_length_plan(40)
+          assert p40 == {'target_minutes': 40, 'num_acts': 8, 'scenes_per_act': 20, 'total_scenes': 160, 'min_scenes': 156, 'min_words': 6080}, p40
+          p15 = sg.compute_length_plan(15)
+          assert p15 == {'target_minutes': 15, 'num_acts': 4, 'scenes_per_act': 15, 'total_scenes': 60, 'min_scenes': 56, 'min_words': 2280}, p15
+          assert sg.DEFAULT_TARGET_MINUTES == 40 and sg.MAX_PARTS_PER_SERIES == 1, (sg.DEFAULT_TARGET_MINUTES, sg.MAX_PARTS_PER_SERIES)
+          bp = sg.build_blueprint_prompt('ep_t', 1, 'test idea', 'Test Series', None, plan=p40)
+          assert '8-act outline' in bp and 'STANDALONE COMPLETE ~40-MINUTE MOVIE' in bp and 'narration_hi_dev' in sg.build_act_prompt(1, 8, 1, 20, {'series_title': 'T'}, {'title': 'Hook', 'beats': []}, [], 1)
+
+          import make_thumbnail as mt
+          sorted_names = [p.name for p in sorted([Path('shot_100.png'), Path('shot_11.png'), Path('shot_02.png'), Path('shot_99.png')], key=mt._shot_sort_key)]
+          assert sorted_names == ['shot_02.png', 'shot_11.png', 'shot_99.png', 'shot_100.png'], sorted_names
+
+          import youtube_extras as ye
+          ep_scenes = []
+          for i in range(160):
+              ep_scenes.append({
+                  'id': i + 1,
+                  'duration': 15.0,
+                  'chapter': f'Act {i // 20 + 1}' if i % 20 == 0 else None,
+                  'system_ui': 'SYSTEM ALERT' if i % 5 == 0 else None,
+              })
+          tmp_ep = Path('smoke_40m_ep.json')
+          tmp_ep.write_text(json.dumps({'scenes': ep_scenes}), encoding='utf-8')
+          chap = ye.build_chapters_text(tmp_ep)
+          tmp_ep.unlink(missing_ok=True)
+          assert 'Act 1' in chap and 'Act 8' in chap and 'System Alert' not in chap and '35:00 Act 8' in chap, chap
+
+          asm = importlib.import_module('05_assemble_video')
+          assert asm.CHUNK_SIZE == 14, asm.CHUNK_SIZE
+          print('40-min scaling, numeric sort, 10-chapter & 2-pass xfade self-test OK!')
+          PY
+
       - name: Upload preview HUD thumbnail (3 days)
         uses: actions/upload-artifact@v4
         with:

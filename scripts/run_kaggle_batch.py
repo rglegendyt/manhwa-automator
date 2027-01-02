@@ -148,10 +148,15 @@ def _extract_lossless_wav(src_bytes: bytes, ext: str, dst_wav: Path) -> None:
         tmp_src.unlink(missing_ok=True)
 
 
+def _shot_sort_key(path: Path) -> tuple[int, str]:
+    m = re.search(r"(\d+)", path.stem)
+    return (int(m.group(1)) if m else 999999, path.name)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--episode", required=True)
-    parser.add_argument("--timeout-min", type=int, default=180)
+    parser.add_argument("--timeout-min", type=int, default=240)
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -324,7 +329,7 @@ def main() -> None:
     try:
         from image_qa import check_image_quality, pick_best_clean_image
 
-        all_shots = sorted(img_dir.glob("shot_*.png"))
+        all_shots = sorted(img_dir.glob("shot_*.png"), key=_shot_sort_key)
         flagged = []
         for sp in all_shots:
             qr = check_image_quality(sp)
@@ -353,6 +358,12 @@ def main() -> None:
                     print(f"[QA] Replaced defective {tname} with {best_p.name} (score {tr['score']:.1f} -> {best_r['score']:.1f}).", flush=True)
     except Exception as qe:
         print(f"[QA] Warning: visual QA gate skipped ({qe})", flush=True)
+
+    # Reclaim Kaggle download archive and staged notebook immediately (saves ~700 MB for 40-min renders)
+    import shutil as _cleanup_sh
+    for tmp_dir in (out_dl, stage_k):
+        if tmp_dir.exists():
+            _cleanup_sh.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
