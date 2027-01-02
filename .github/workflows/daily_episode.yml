@@ -106,6 +106,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
+          MAX_PARTS_PER_SERIES: ${{ vars.MAX_PARTS_PER_SERIES || '3' }}
           INPUT_EP: ${{ github.event.inputs.episode_id }}
           INPUT_IDEA: ${{ github.event.inputs.idea }}
         run: |
@@ -237,18 +238,20 @@ jobs:
             python -c "import json, pathlib; p=pathlib.Path('episodes/${EP}/ab_variants.json'); print(json.dumps(json.loads(p.read_text()), indent=2, ensure_ascii=False) if p.exists() else 'none')"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Archive part to Drive & stitch FULL MOVIE marathon on Part 6 finale
+      - name: Archive part to Drive & stitch FULL MOVIE marathon on series finale (~40-48 min)
         if: success()
         env:
           GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MAX_PARTS_PER_SERIES: ${{ vars.MAX_PARTS_PER_SERIES || '3' }}
         run: |
           SERIES=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print((d.get('series_title') or 'Manhwa').strip())")
           PART_NUM=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(int(d.get('part_number', 1)))")
           TAGS=$(python -c "import json; d=json.load(open('episodes/${EP}/episode.json')); print(','.join(d.get('tags',['manhwa'])))")
+          MAX_P="${MAX_PARTS_PER_SERIES:-3}"
           python scripts/series_marathon.py archive --series "$SERIES" --part "$PART_NUM" --hi-mp4 "episodes/${EP}/output/final_${EP}.mp4" --en-mp4 "episodes/${EP}_en/output/final_${EP}_en.mp4" || true
-          if [ "$PART_NUM" -ge 6 ]; then
-            echo "Freeing _tmp/ render cache before Part 6 marathon stitch..."
+          if [ "$PART_NUM" -ge "$MAX_P" ]; then
+            echo "Freeing _tmp/ render cache before Part ${PART_NUM}/${MAX_P} marathon stitch..."
             rm -rf episodes/*/output/_tmp
             HI_T="episodes/${EP}/images/thumbnail_bg.png"; [ -f "$HI_T" ] || HI_T="episodes/${EP}/images/shot_01.png"
             EN_T="episodes/${EP}_en/images/thumbnail_bg.png"; [ -f "$EN_T" ] || EN_T="episodes/${EP}_en/images/shot_01.png"

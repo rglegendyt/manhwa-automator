@@ -44,28 +44,29 @@ def create_placeholder_image(scene: dict, out_path: Path, width: int, height: in
 
 def create_system_ui_overlay(text: str, out_path: Path, width: int, height: int) -> None:
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
-    box_w = 880
-    box_h = 110 + len(lines) * 62
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()][:3]
+    # Compact top-edge HUD banner so characters' eyes and faces stay unobstructed
+    box_w = 720
+    box_h = 46 + len(lines) * 38
     x0 = (width - box_w) // 2
-    y0 = 120
+    y0 = 26
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow)
-    gdraw.rounded_rectangle([(x0, y0), (x0 + box_w, y0 + box_h)], radius=18, outline=(0, 229, 255, 220), width=12)
-    glow = glow.filter(ImageFilter.GaussianBlur(14))
+    gdraw.rounded_rectangle([(x0, y0), (x0 + box_w, y0 + box_h)], radius=14, outline=(0, 229, 255, 200), width=8)
+    glow = glow.filter(ImageFilter.GaussianBlur(10))
     canvas = Image.alpha_composite(canvas, glow)
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle([(x0, y0), (x0 + box_w, y0 + box_h)], radius=18, fill=(6, 20, 38, 220), outline=(0, 229, 255, 255), width=4)
-    draw.line([(x0 + 28, y0 + 22), (x0 + 220, y0 + 22)], fill=(0, 229, 255, 255), width=3)
-    f_head = load_font(42, bold=True)
-    f_sub = load_font(34, bold=True)
-    ty = y0 + 48
+    draw.rounded_rectangle([(x0, y0), (x0 + box_w, y0 + box_h)], radius=14, fill=(6, 20, 38, 208), outline=(0, 229, 255, 245), width=3)
+    draw.line([(x0 + 22, y0 + 14), (x0 + 160, y0 + 14)], fill=(0, 229, 255, 240), width=2)
+    f_head = load_font(28, bold=True)
+    f_sub = load_font(22, bold=True)
+    ty = y0 + 26
     for idx, ln in enumerate(lines):
         font = f_head if idx == 0 else f_sub
         color = (0, 240, 255, 255) if idx == 0 else (255, 245, 200, 255)
         bbox = draw.textbbox((0, 0), ln, font=font)
         draw.text(((width - (bbox[2] - bbox[0])) // 2, ty), ln, fill=color, font=font)
-        ty += 62 if idx == 0 else 54
+        ty += 38 if idx == 0 else 34
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, "PNG")
 
@@ -141,20 +142,21 @@ def render_scene_video_and_wav(
     if is_video:
         vchain = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps},setsar=1,format=yuv420p[vbase]"
     else:
+        y_top = "(ih-ih/zoom)*0.16"
         if motion == "zoom_out":
-            zp = f"zoompan=z='max(1.13-0.13*on/{frames},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z='max(1.10-0.10*on/{frames},1.0)':x='iw/2-(iw/zoom/2)':y='{y_top}':d={frames}:s={width}x{height}:fps={fps}"
         elif motion == "zoom_in_fast":
-            zp = f"zoompan=z='min(1.0+0.18*on/{frames},1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z='min(1.0+0.12*on/{frames},1.12)':x='iw/2-(iw/zoom/2)':y='{y_top}':d={frames}:s={width}x{height}:fps={fps}"
         elif motion == "pan_right":
-            zp = f"zoompan=z=1.12:x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z=1.10:x='(iw-iw/zoom)*on/{frames}':y='{y_top}':d={frames}:s={width}x{height}:fps={fps}"
         elif motion == "pan_left":
-            zp = f"zoompan=z=1.12:x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z=1.10:x='(iw-iw/zoom)*(1-on/{frames})':y='{y_top}':d={frames}:s={width}x{height}:fps={fps}"
         elif motion == "shake_zoom":
-            zp = f"zoompan=z='min(1.0+0.14*on/{frames},1.14)':x='iw/2-(iw/zoom/2)+if(lt(on,8),sin(on*2.3)*7,0)':y='ih/2-(ih/zoom/2)+if(lt(on,8),cos(on*3.1)*4,0)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z='min(1.0+0.11*on/{frames},1.11)':x='iw/2-(iw/zoom/2)+if(lt(on,8),sin(on*2.3)*6,0)':y='{y_top}+if(lt(on,8),cos(on*3.1)*4,0)':d={frames}:s={width}x{height}:fps={fps}"
         else:
-            zp = f"zoompan=z='min(1.0+0.12*on/{frames},1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z='min(1.0+0.09*on/{frames},1.09)':x='iw/2-(iw/zoom/2)':y='{y_top}':d={frames}:s={width}x{height}:fps={fps}"
         vchain = (
-            f"[0:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={up_w}:{up_h},"
+            f"[0:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={up_w}:{up_h}:(iw-{up_w})/2:(ih-{up_h})*0.18,"
             f"unsharp=5:5:0.35:3:3:0.0,"
             f"{zp},setsar=1,eq=contrast=1.06:saturation=1.10,fps={fps},format=yuv420p[vbase]"
         )
