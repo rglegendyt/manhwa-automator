@@ -134,11 +134,15 @@ jobs:
       - name: Render Hindi 1080p MP4 (oversampled zooms, crossfades, clean CC, lossless WAV -> single AAC)
         env:
           ENABLE_BURNED_CAPTIONS: ${{ vars.ENABLE_BURNED_CAPTIONS || 'false' }}
+          ENABLE_COLD_OPEN: ${{ vars.ENABLE_COLD_OPEN || 'false' }}
+          ENABLE_CALLOUTS: ${{ vars.ENABLE_CALLOUTS || 'false' }}
         run: python scripts/run_episode.py --episode "$EP" --fade 0.6
 
       - name: Render English 1080p MP4 (Kokoro-82M lossless WAV -> single AAC)
         env:
           ENABLE_BURNED_CAPTIONS: ${{ vars.ENABLE_BURNED_CAPTIONS || 'false' }}
+          ENABLE_COLD_OPEN: ${{ vars.ENABLE_COLD_OPEN || 'false' }}
+          ENABLE_CALLOUTS: ${{ vars.ENABLE_CALLOUTS || 'false' }}
         run: python scripts/run_episode.py --episode "${EP}_en" --fade 0.6
 
       - name: Generate custom Pillow thumbnails (HI + EN)

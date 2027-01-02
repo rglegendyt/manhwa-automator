@@ -150,12 +150,13 @@ def render_scene_video_and_wav(
         elif motion == "pan_left":
             zp = f"zoompan=z=1.12:x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
         elif motion == "shake_zoom":
-            zp = f"zoompan=z='min(1.0+0.15*on/{frames},1.15)':x='iw/2-(iw/zoom/2)+if(lt(on,12),sin(on*2.3)*14,0)':y='ih/2-(ih/zoom/2)+if(lt(on,12),cos(on*3.1)*8,0)':d={frames}:s={width}x{height}:fps={fps}"
+            zp = f"zoompan=z='min(1.0+0.14*on/{frames},1.14)':x='iw/2-(iw/zoom/2)+if(lt(on,8),sin(on*2.3)*7,0)':y='ih/2-(ih/zoom/2)+if(lt(on,8),cos(on*3.1)*4,0)':d={frames}:s={width}x{height}:fps={fps}"
         else:
             zp = f"zoompan=z='min(1.0+0.12*on/{frames},1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}"
         vchain = (
-            f"[0:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase,crop={up_w}:{up_h},"
-            f"{zp},setsar=1,eq=contrast=1.06:saturation=1.12,fps={fps},format=yuv420p[vbase]"
+            f"[0:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={up_w}:{up_h},"
+            f"unsharp=5:5:0.35:3:3:0.0,"
+            f"{zp},setsar=1,eq=contrast=1.06:saturation=1.10,fps={fps},format=yuv420p[vbase]"
         )
 
     v_filters = [vchain]
@@ -182,7 +183,15 @@ def render_scene_video_and_wav(
     # --- 2) Lossless PCM WAV audio mix (voice + SFX + mood BGM) — zero intermediate AAC/MP3! ---
     a_inputs = ["-i", str(audio_path)]
     mix_labels = ["[avoice]"]
-    a_filters = [f"[0:a]aresample={SAMPLE_RATE},apad=whole_dur={audio_span:.4f},atrim=0:{audio_span:.4f},volume=1.0[avoice]"]
+    vo_fade_out = max(0.0, audio_span - 0.025)
+    a_filters = [
+        f"[0:a]aresample={SAMPLE_RATE},apad=whole_dur={audio_span:.4f},atrim=0:{audio_span:.4f},"
+        "highpass=f=75,lowpass=f=14500,"
+        "equalizer=f=220:t=q:w=1.0:g=1.8,"
+        "equalizer=f=3200:t=q:w=1.5:g=-1.2,"
+        "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=180,"
+        f"afade=t=in:st=0:d=0.015,afade=t=out:st={vo_fade_out:.4f}:d=0.025,volume=1.0[avoice]"
+    ]
     a_idx = 1
     if sfx_path is not None and sfx_path.exists():
         a_inputs += ["-i", str(sfx_path)]
@@ -191,7 +200,7 @@ def render_scene_video_and_wav(
         a_idx += 1
     if bgm_path is not None and bgm_path.exists():
         a_inputs += ["-stream_loop", "-1", "-t", f"{audio_span:.4f}", "-i", str(bgm_path)]
-        a_filters.append(f"[{a_idx}:a]aresample={SAMPLE_RATE},volume={bgm_volume:.3f}[abgm]")
+        a_filters.append(f"[{a_idx}:a]aresample={SAMPLE_RATE},lowpass=f=1100,volume={bgm_volume:.3f}[abgm]")
         mix_labels.append("[abgm]")
         a_idx += 1
 
@@ -316,6 +325,9 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
     span_frames = [max(fade_frames + 1, int(round(s * fps))) for s in raw_spans]
     spans = [sf / float(fps) for sf in span_frames]
 
+    burn_captions_flag = burn_captions
+    callouts_enabled = os.environ.get("ENABLE_CALLOUTS", "false").strip().lower() in ("1", "true", "yes", "on")
+    cold_open_enabled = os.environ.get("ENABLE_COLD_OPEN", "false").strip().lower() in ("1", "true", "yes", "on")
     jobs = []
     video_items: list[dict] = []
     audio_parts: list[Path] = []
@@ -340,7 +352,7 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
         bgm_path = pick_mood_bgm(bgm_dir, sc.get("mood"))
         cur_mood = (sc.get("mood") or "tension").strip().lower()
         callout_png = None
-        if sc.get("motion") == "shake_zoom" and cur_mood not in QUIET_MOODS and callouts_used < MAX_CALLOUTS_PER_EPISODE:
+        if callouts_enabled and sc.get("motion") == "shake_zoom" and cur_mood not in QUIET_MOODS and callouts_used < MAX_CALLOUTS_PER_EPISODE:
             callout_png = temp_dir / f"callout_{sid:02d}.png"
             create_comic_callout_overlay(IMPACT_WORDS[callouts_used % len(IMPACT_WORDS)], callout_png, width, height)
             callouts_used += 1
@@ -359,7 +371,7 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
         jobs.append((sc, visual_path, audio_path, part_mp4, part_wav, video_dur, spans[idx], width, height, fps, sfx_path, sfx_volume, bgm_path, bgm_volume, ui_png, is_video, callout_png))
 
     workers = max(2, min(4, os.cpu_count() or 2))
-    print(f"[ASM] Rendering {len(jobs)} oversampled clips (2688x1536 -> {width}x{height}, fade={safe_fade}s, burn_cc={burn_captions}, workers={workers}, callouts={callouts_used})...", flush=True)
+    print(f"[ASM] Rendering {len(jobs)} oversampled clips (2688x1536 -> {width}x{height}, fade={safe_fade}s, burn_cc={burn_captions_flag}, cold_open={cold_open_enabled}, callouts={callouts_used}, workers={workers})...", flush=True)
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(render_scene_video_and_wav, *j): int(j[0]["id"]) for j in jobs}
         done = 0
@@ -369,9 +381,9 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
             if done == 1 or done % 10 == 0 or done == len(jobs):
                 print(f"[ASM] Progress: {done}/{len(jobs)} shots done", flush=True)
 
-    # Spoken climax cold open (~4.5s teaser, lossless WAV + crossfaded fadewhite into Scene 1)
+    # Optional climax cold open (disabled by default to avoid spoiling the payoff or burning red banners)
     cold_open_sec = 0.0
-    if len(scenes_list) >= 6:
+    if cold_open_enabled and len(scenes_list) >= 6:
         half = len(scenes_list) // 2
         best_sc = max(
             scenes_list[half:],
@@ -405,9 +417,10 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
             t_sfx = sfx_dir / "bass_drop.wav"
             try:
                 co_vf = (
-                    f"[0:v]scale=2688:1536:force_original_aspect_ratio=increase,crop=2688:1536,"
-                    f"zoompan=z='min(1.0+0.18*on/{co_video_frames},1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={co_video_frames}:s={width}x{height}:fps={fps},"
-                    f"setsar=1,eq=contrast=1.12:saturation=1.18,fps={fps},format=yuv420p[vb];"
+                    f"[0:v]scale=2688:1536:force_original_aspect_ratio=increase:flags=lanczos,crop=2688:1536,"
+                    f"unsharp=5:5:0.35:3:3:0.0,"
+                    f"zoompan=z='min(1.0+0.16*on/{co_video_frames},1.16)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={co_video_frames}:s={width}x{height}:fps={fps},"
+                    f"setsar=1,eq=contrast=1.08:saturation=1.12,fps={fps},format=yuv420p[vb];"
                     f"[vb][1:v]overlay=0:0[vout]"
                 )
                 run_cmd(
@@ -468,6 +481,11 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
             _shift_srt_file(audio_dir / "captions.srt", cold_open_sec)
         data["cold_open_sec"] = cold_open_sec
         (episode_dir / "episode.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    elif float(data.get("cold_open_sec", 0.0)) > 0.0:
+        data["cold_open_sec"] = 0.0
+        (episode_dir / "episode.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    total_video_dur = sum(it["span"] for it in video_items)
 
     # Smooth chunked xfade video merge (fade within same mood, fadeblack on mood change, fadewhite out of cold open)
     pass_idx = 0
@@ -495,7 +513,7 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
     a_concat.write_text("\n".join(f"file '{p.as_posix()}'" for p in audio_parts) + "\n", encoding="utf-8")
     raw_master_wav = temp_dir / "master_raw.wav"
     master_wav = audio_dir / "master_audio.wav"
-    run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(a_concat), "-c", "copy", str(raw_master_wav)], label="audio_concat")
+    run_cmd(["ffmpeg", "-y", "-fflags", "+genpts", "-f", "concat", "-safe", "0", "-i", str(a_concat), "-c", "copy", str(raw_master_wav)], label="audio_concat")
     run_cmd(
         [
             "ffmpeg", "-y", "-i", str(raw_master_wav),
@@ -507,20 +525,23 @@ def assemble(episode_dir: Path, fade_dur: float = 0.6, burn_captions: bool | Non
     )
 
     final_mp4 = out_dir / f"final_{episode_dir.name}.mp4"
-    vf = "vignette=angle=PI/4+0.025*sin(t*0.8)"
-    if burn_captions and (audio_dir / "captions.ass").exists():
+    fade_out_st = max(0.0, total_video_dur - 1.2)
+    vf = f"vignette=angle=PI/5.2,fade=t=in:st=0:d=0.55,fade=t=out:st={fade_out_st:.2f}:d=1.2"
+    if burn_captions_flag and (audio_dir / "captions.ass").exists():
         ass_escaped = (audio_dir / "captions.ass").as_posix().replace(":", r"\:")
         vf += f",ass='{ass_escaped}'"
+    af_final = f"afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_st:.2f}:d=1.2"
 
-    print(f"[ASM] Final single-pass encode (burn_captions={burn_captions}, -14 LUFS single-stage AAC)...", flush=True)
+    print(f"[ASM] Final single-pass encode (burn_captions={burn_captions_flag}, -14 LUFS single-stage AAC, CRF 19)...", flush=True)
     run_cmd(
         [
-            "ffmpeg", "-y",
+            "ffmpeg", "-y", "-fflags", "+genpts",
             "-i", str(merged_video),
             "-i", str(master_wav),
             "-vf", vf,
+            "-af", af_final,
             "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", str(SAMPLE_RATE), "-ac", "2",
             "-movflags", "+faststart",
             "-shortest",

@@ -59,26 +59,32 @@ def make_thunder(path: Path) -> None:
     save_wav(path, rumble * env * 2.4 + sub)
 
 
-def _fade_loop(sig: np.ndarray, seconds: float = 1.5) -> np.ndarray:
+def _fade_loop(sig: np.ndarray, seconds: float = 0.9) -> np.ndarray:
     n = len(sig)
-    fade_n = min(int(SAMPLE_RATE * seconds), n // 4)
+    fade_n = min(int(SAMPLE_RATE * seconds), n // 6)
     w = np.ones(n)
     w[:fade_n] = np.linspace(0, 1, fade_n)
     w[-fade_n:] = np.linspace(1, 0, fade_n)
     return sig * w
 
 
-def make_mood_bgm(path: Path, freqs: tuple[float, float, float], pulse_hz: float, seconds: float = 24.0, gain: float = 0.55) -> None:
+def make_mood_bgm(path: Path, freqs: tuple[float, float, float], pulse_hz: float, seconds: float = 36.0, gain: float = 0.50) -> None:
     n = int(SAMPLE_RATE * seconds)
     t = np.linspace(0, seconds, n, endpoint=False)
     f1, f2, f3 = freqs
+    slow_hz = min(0.18, max(0.06, pulse_hz * 0.25))
+    lfo1 = 0.78 + 0.22 * np.sin(2 * np.pi * slow_hz * t)
+    lfo2 = 0.80 + 0.20 * np.sin(2 * np.pi * (slow_hz * 0.73) * t + 1.2)
     drone = (
-        0.40 * np.sin(2 * np.pi * f1 * t)
-        + 0.25 * np.sin(2 * np.pi * f2 * t)
-        + 0.12 * np.sin(2 * np.pi * f3 * t)
+        0.42 * np.sin(2 * np.pi * f1 * t) * lfo1
+        + 0.26 * np.sin(2 * np.pi * f2 * t) * lfo2
+        + 0.14 * np.sin(2 * np.pi * f3 * t) * lfo1
+        + 0.10 * np.sin(2 * np.pi * (f1 * 0.5) * t) * lfo2
     )
-    pulse = 0.62 + 0.38 * np.sin(2 * np.pi * pulse_hz * t)
-    save_wav(path, _fade_loop(drone * pulse) * gain)
+    # Soft low-pass smoothing for warm cinematic bed with zero harsh edges
+    kernel = np.ones(14) / 14.0
+    warm = np.convolve(drone, kernel, mode="same")
+    save_wav(path, _fade_loop(warm, seconds=0.9) * gain)
 
 
 def main() -> None:
@@ -89,11 +95,11 @@ def main() -> None:
     make_bass_drop(sfx_dir / "bass_drop.wav")
     make_whoosh(sfx_dir / "whoosh.wav")
     make_thunder(sfx_dir / "thunder.wav")
-    make_mood_bgm(bgm_dir / "mood_tension.wav", (55.0, 82.41, 116.54), 0.45, gain=0.55)
-    make_mood_bgm(bgm_dir / "mood_action.wav", (73.42, 110.0, 146.83), 2.1, gain=0.58)
-    make_mood_bgm(bgm_dir / "mood_reveal.wav", (110.0, 164.81, 220.0), 0.8, gain=0.45)
-    make_mood_bgm(bgm_dir / "mood_emotional.wav", (65.41, 98.0, 130.81), 0.25, gain=0.48)
-    make_mood_bgm(bgm_dir / "dark_tension_loop.wav", (55.0, 82.41, 130.81), 0.5, gain=0.55)
+    make_mood_bgm(bgm_dir / "mood_tension.wav", (55.0, 82.41, 116.54), 0.40, gain=0.50)
+    make_mood_bgm(bgm_dir / "mood_action.wav", (73.42, 110.0, 146.83), 0.65, gain=0.52)
+    make_mood_bgm(bgm_dir / "mood_reveal.wav", (110.0, 164.81, 220.0), 0.35, gain=0.42)
+    make_mood_bgm(bgm_dir / "mood_emotional.wav", (65.41, 98.0, 130.81), 0.25, gain=0.46)
+    make_mood_bgm(bgm_dir / "dark_tension_loop.wav", (55.0, 82.41, 130.81), 0.38, gain=0.50)
     print("Generated starter SFX and mood-based BGM WAVs.")
 
 
