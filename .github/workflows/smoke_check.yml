@@ -1,0 +1,114 @@
+name: Smoke Check (Dry-Run — Zero Quota)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Kokoro-82M Hugging Face weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-kokoro-v1
+
+      - name: Install FFmpeg, espeak-ng, Kokoro-82M, Pillow & Playwright Chromium
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng libstdc++6
+          pip install -q --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.9"
+          pip install -q "kokoro>=0.9.4" soundfile pillow numpy playwright
+          python -m playwright install chromium && python -m playwright install-deps chromium || true
+
+      - name: Compile all Python scripts & validate JSON/notebook (both SDXL & TTS workers)
+        run: |
+          python - <<'PY'
+          import ast, json, py_compile
+          from pathlib import Path
+          for p in sorted(Path('.').rglob('*.py')):
+              py_compile.compile(str(p), doraise=True)
+          for j in sorted(Path('.').glob('*.json')):
+              json.loads(j.read_text(encoding='utf-8'))
+          nb = json.loads(Path('kaggle_t4x2_generate_images.ipynb').read_text(encoding='utf-8'))
+          c1 = ''.join(nb['cells'][1]['source'])
+          ast.parse(c1, feature_version=(3, 10))
+          m1 = "worker = '''\n"
+          s1 = c1.index(m1) + len(m1)
+          e1 = c1.index("\n'''", s1)
+          ast.parse(c1[s1:e1], feature_version=(3, 10))
+          c2 = ''.join(nb['cells'][2]['source'])
+          ast.parse(c2, feature_version=(3, 10))
+          m2 = "tts_worker = '''\n"
+          s2 = c2.index(m2) + len(m2)
+          e2 = c2.index("\n'''", s2)
+          ast.parse(c2[s2:e2], feature_version=(3, 10))
+          # Verify zero edge-tts / gTTS remnants in repo code
+          banned = ('edge_tts', 'edge-tts', 'gTTS', 'from gtts')
+          for p in sorted(Path('.').rglob('*')):
+              if p.is_file() and p.suffix in ('.py', '.yml', '.yaml', '.ipynb') and p.name != 'smoke_check.yml':
+                  txt = p.read_text(encoding='utf-8', errors='ignore')
+                  for b in banned:
+                      if b in txt:
+                          raise RuntimeError(f'Legacy TTS reference {b!r} still found in {p}')
+          print('ALL SCRIPTS, JSON, KAGGLE SDXL + PARLER-TTS WORKERS & ZERO LEGACY TTS CHECK OK!')
+          PY
+
+      - name: Test Kokoro-82M lossless WAV voiceover synthesis
+        run: |
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          import importlib
+          vo = importlib.import_module('02_generate_voice')
+          out = Path('smoke_kokoro.wav')
+          voice, segs, raw_dur = vo.synthesize_kokoro_en('He walked out with only one hundred rupees and bought the entire company.', out, 'narrator')
+          vo.trim_silence(out, is_villain=False)
+          dur = vo.get_audio_duration(out)
+          print(f'Kokoro-82M lossless WAV OK! voice={voice} size={out.stat().st_size}B dur={dur:.2f}s segs={len(segs)}')
+          assert dur > 1.5 and out.stat().st_size > 20000
+          PY
+
+      - name: Test Playwright HUD thumbnail & FFmpeg stereo clip
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+          sys.path.insert(0, 'scripts')
+          from make_thumbnail import render_hud_thumbnail_playwright, _render_hud_pillow_fallback
+          img = Image.new('RGB', (1280, 720), (14, 24, 42))
+          d = ImageDraw.Draw(img)
+          for y in range(720):
+              d.line([(0, y), (1280, y)], fill=(12 + y // 18, 22 + y // 14, 52 + y // 10))
+          d.ellipse([(140, 120), (500, 620)], fill=(46, 78, 128))
+          img.save('smoke_bg.png')
+          ok = render_hud_thumbnail_playwright(Path('smoke_bg.png'), '500 CRORE', 'SYSTEM!', Path('smoke_thumb.jpg'), 'cyan', 'EP 01 • HI')
+          if not ok:
+              _render_hud_pillow_fallback(Path('smoke_bg.png'), '500 CRORE', 'SYSTEM!', Path('smoke_thumb.jpg'), 'cyan', 'EP 01 • HI')
+          print('Thumbnail mode:', 'Playwright-HUD' if ok else 'Pillow-HUD', 'size:', Path('smoke_thumb.jpg').stat().st_size)
+          subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=1280x720:r=30:d=2', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ar', '44100', '-ac', '2', 'smoke.mp4'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          dur = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', 'smoke.mp4'], text=True).strip()
+          print('FFmpeg smoke clip duration:', dur)
+          PY
+
+      - name: Upload preview HUD thumbnail (3 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-check-preview
+          path: smoke_thumb.jpg
+          retention-days: 3

@@ -1,0 +1,48 @@
+name: Weekly Analytics Digest, Drive Cleanup & Winning Trends
+
+on:
+  schedule:
+    # Runs every Sunday at 13:00 UTC (6:30 PM IST)
+    - cron: '0 13 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  weekly-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Google API client
+        run: pip install google-api-python-client google-auth
+
+      - name: Run weekly digest, Drive cleanup & save winning_trends.json
+        env:
+          YT_TOKEN_HI: ${{ secrets.YT_TOKEN_HI }}
+          YT_TOKEN_EN: ${{ secrets.YT_TOKEN_EN }}
+          GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python scripts/weekly_digest.py
+
+      - name: Commit updated winning_trends.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f winning_trends.json ]; then
+            git add winning_trends.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Update winning_trends.json from weekly analytics [skip ci]"
+              git pull --rebase origin main || true
+              git push
+            fi
+          fi
